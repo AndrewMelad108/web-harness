@@ -1,0 +1,98 @@
+# JavaScript and TypeScript
+
+Next.js, React (Vite, Remix, React Router, Gatsby), Vue and Nuxt, Svelte and SvelteKit,
+Angular, Astro, and Node.js servers (Express, Fastify, NestJS, Hono...), alone or in a
+workspace.
+
+The checks use the project's **own** tools, from its `node_modules`, with its own
+configuration. A tool the project has not set up does not run. Nothing is downloaded and no
+package is installed.
+
+## What is detected
+
+- **Packages**: one `package.json`, or every package of an npm, pnpm, Yarn or Bun workspace.
+  Each package has its own framework and tools.
+- **The package manager**, from the lock file or `packageManager`.
+- **Mobile packages** (React Native, Expo, Capacitor) are left alone; doctor says so. Use
+  [mobile-harness](https://github.com/Hamoda96/mobile-harness) for them.
+
+`web-harness detect` shows what was found and why. `web-harness check` runs the checks on
+your current changes.
+
+## The checks
+
+For each package a change touches:
+
+| Check | Tool | What counts |
+|---|---|---|
+| Types | `tsc`, `vue-tsc`, `svelte-check`, `astro check` or Angular's `ngc` | an error in code the change **reaches**: the changed files and every file that imports them, directly or through others. An error elsewhere was there before: it is only mentioned |
+| Lint | ESLint or Biome, and Stylelint | a problem on a line the change **added**, and a file that no longer parses |
+| Formatting | Prettier or Biome | a new file must be formatted; an old file must stay formatted if it was |
+| Tests | Vitest `related`, Jest `--findRelatedTests`, `ng test`, or the package's own `test` script | a failing test |
+| Production build | the package's own `build` script | a failed build, see below |
+| Your own | `web.extra_checks` | a command that does not end with exit code 0 |
+| Translations | the JSON files of each language | a new key that is missing in another language (a finding for the review, not a failure) |
+
+When `package.json`, a lock file or a tool's configuration changes, every type error counts
+and the whole test suite of that package runs. The packages of a workspace that use a
+changed package are type checked too.
+
+Playwright and Cypress tests are not unit tests: the harness runs them before an agent's
+[browser test](../browser-testing.md#your-playwright-or-cypress-suite), and
+`web-harness e2e run` runs them at any time.
+
+### The production build
+
+Some mistakes only appear in `next build` or `vite build`: a server-only module in a client
+component, a page that cannot be prerendered, a missing export. A build is slow, so with
+`web.build = "auto"` it runs only when the change can break it: dependencies or the build's
+configuration changed, a route was added or removed (in Next.js, changed too), or a file with
+`"use client"` or `"use server"` changed. `"always"` and `"never"` are the other choices.
+
+The build does not run, and the report says why, when its script also deploys, publishes or
+migrates, or when its output folder is not ignored by git. A build that stops because of the
+network or a missing environment variable is reported as not checked, not as a failure.
+
+After a build, the harness measures the JavaScript sent to browsers (gzip) and compares it
+with the last one. Set `web.bundle_budget_kb` to fail a build that sends more.
+
+### Your own commands
+
+```toml
+[web]
+extra_checks = ["npm run check:i18n", "npx knip"]
+```
+
+## The detectors that matter here
+
+They read the lines a change adds, for zero tokens:
+
+- **Server and browser**: server code or a private environment variable in a client
+  component, a secret behind a public prefix (`NEXT_PUBLIC_`, `VITE_`...), a server action
+  that neither checks the user nor its input, a whole page turned into a client component,
+  SvelteKit's `$env/static/private` in browser code.
+- **Web security**: raw HTML (`dangerouslySetInnerHTML`, `v-html`, `{@html}`, `innerHTML`),
+  `eval`, SQL and shell commands built from values, login tokens in `localStorage`,
+  `postMessage` to any site, open redirects, CORS `*`, weak cookies and content policies,
+  TLS checks turned off.
+- **Data**: a Prisma, Drizzle or TypeORM schema change without its migration, a migration
+  that drops data, a changed key in `localStorage`.
+- **Release**: new packages, dependencies changed without the lock file, a new environment
+  variable your servers do not have yet, middleware, redirects, service workers, supported
+  browsers and Node versions.
+- **Accessibility**: a clickable `<div>`, an image without `alt`, a button or a field with
+  no name.
+- **Stack lock**: a second library for a job the project already does with another one.
+
+## Doctor
+
+`web-harness doctor` checks that Node.js is there and is the version the project asks for
+(`.nvmrc`, `.node-version`, `engines`), that the packages are installed, that every tool the
+project set up is in `node_modules`, and that the production build can be checked.
+
+## Limits
+
+- Yarn Plug'n'Play has no `node_modules`, so the checks need `nodeLinker: node-modules`.
+- Which files a change reaches is read from imports with their paths and aliases. A module
+  loaded by a computed name is not followed.
+- Cypress reports only how many tests failed, so a failed Cypress run shows its last lines.

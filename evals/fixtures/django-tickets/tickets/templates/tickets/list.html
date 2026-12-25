@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Tickets</title>
+  </head>
+  <body>
+    <h1>Tickets</h1>
+    <ul>
+      {% for item in tickets %}
+        <li>{{ item.ticket.title }} ({{ item.ticket.get_status_display }}){% if item.overdue %} <strong>Overdue</strong>{% endif %}</li>
+      {% empty %}
+        <li>No tickets</li>
+      {% endfor %}
+    </ul>
+  </body>
+</html>

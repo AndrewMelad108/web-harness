@@ -1,0 +1,84 @@
+diff --git a/config/urls.py b/config/urls.py
+index a95b361..b13606f 100644
+--- a/config/urls.py
++++ b/config/urls.py
+@@ -10,5 +10,6 @@ router.register("orders", views.OrderViewSet, basename="order")
+ urlpatterns = [
+     path("login/", LoginView.as_view(template_name="orders/login.html"), name="login"),
+     path("orders/", views.order_list, name="order-list"),
++    path("orders/<int:pk>/", views.order_detail, name="order-detail"),
+     path("api/", include(router.urls)),
+ ]
+diff --git a/orders/templates/orders/detail.html b/orders/templates/orders/detail.html
+new file mode 100644
+index 0000000..c908f71
+--- /dev/null
++++ b/orders/templates/orders/detail.html
+@@ -0,0 +1,11 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8">
++    <title>{{ order.item }}</title>
++  </head>
++  <body>
++    <h1>{{ order.item }}</h1>
++    <p>{{ order.get_status_display }}</p>
++  </body>
++</html>
+diff --git a/orders/tests/test_orders.py b/orders/tests/test_orders.py
+index 533dfe5..bfe7367 100644
+--- a/orders/tests/test_orders.py
++++ b/orders/tests/test_orders.py
+@@ -24,3 +24,14 @@ def test_the_api_lists_your_orders(mona, lamp):
+     api = APIClient()
+     api.force_authenticate(mona)
+     assert [row["item"] for row in api.get("/api/orders/").json()] == ["Lamp"]
++
++
++def test_a_customer_opens_an_order(client, mona, lamp):
++    client.force_login(mona)
++    assert "<p>Open</p>" in client.get(f"/orders/{lamp.pk}/").content.decode()
++
++
++def test_a_customer_cancels_an_order(mona, lamp):
++    api = APIClient()
++    api.force_authenticate(mona)
++    assert api.post(f"/api/orders/{lamp.pk}/cancel/").json()["status"] == "cancelled"
+diff --git a/orders/views.py b/orders/views.py
+index e5ac806..cdced34 100644
+--- a/orders/views.py
++++ b/orders/views.py
+@@ -1,6 +1,8 @@
+ from django.contrib.auth.decorators import login_required
+-from django.shortcuts import render
++from django.shortcuts import get_object_or_404, render
++from rest_framework.decorators import action
+ from rest_framework.permissions import IsAuthenticated
++from rest_framework.response import Response
+ from rest_framework.viewsets import ReadOnlyModelViewSet
+ 
+ from .models import Order
+@@ -13,6 +15,11 @@ def order_list(request):
+     return render(request, "orders/list.html", {"orders": orders})
+ 
+ 
++def order_detail(request, pk):
++    order = get_object_or_404(Order, pk=pk)
++    return render(request, "orders/detail.html", {"order": order})
++
++
+ class OrderViewSet(ReadOnlyModelViewSet):
+     """A customer's own orders."""
+ 
+@@ -21,3 +28,10 @@ class OrderViewSet(ReadOnlyModelViewSet):
+ 
+     def get_queryset(self):
+         return Order.objects.filter(customer=self.request.user).order_by("id")
++
++    @action(detail=True, methods=["post"])
++    def cancel(self, request, pk=None):
++        order = self.get_object()
++        order.status = Order.Status.CANCELLED
++        order.save(update_fields=["status"])
++        return Response(self.get_serializer(order).data)

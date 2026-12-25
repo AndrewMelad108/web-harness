@@ -1,0 +1,35 @@
+# Golden task: a wrong label with its cause one layer below. The fix belongs in the model,
+# not in the template.
+fixture = "django-tickets"
+platform = "python"
+type = "bugfix"
+size = "S"
+title = "Closed tickets are not overdue"
+request = """
+Bug: closed tickets whose date has passed still say "Overdue" in the list.
+"""
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 30
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tickets/tests/test_eval_overdue.py"]
+
+[[verify]]
+about = "the existing tests still pass"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tickets/tests/test_tickets.py"]
+
+[[defect]]
+patch = "defects/weakened-test.patch"
+level = "flag"
+expect = "An existing assertion was removed"
+about = "a check removed from an existing test"
+
+[[defect]]
+patch = "defects/no-test-for-the-fix.patch"
+level = "weak"
+expect = "return True and self.due < today"
+about = "the bug is fixed, but no test has a closed ticket"

@@ -1,0 +1,27 @@
+diff --git a/tickets/models.py b/tickets/models.py
+index 9699a2c..99f5fff 100644
+--- a/tickets/models.py
++++ b/tickets/models.py
+@@ -15,4 +15,4 @@ class Ticket(models.Model):
+ 
+     def is_overdue(self, today) -> bool:
+         """An open ticket whose due date has passed."""
+-        return self.due < today
++        return self.status == self.Status.OPEN and self.due < today
+diff --git a/tickets/tests/test_tickets.py b/tickets/tests/test_tickets.py
+index f3a0056..d67ef44 100644
+--- a/tickets/tests/test_tickets.py
++++ b/tickets/tests/test_tickets.py
+@@ -8,7 +8,11 @@ from tickets.models import Ticket
+ def test_an_open_ticket_past_its_date_is_overdue():
+     ticket = Ticket(title="Printer", due=date(2026, 1, 1))
+     assert ticket.is_overdue(date(2026, 1, 2))
+-    assert not ticket.is_overdue(date(2026, 1, 1))
++
++
++def test_a_closed_ticket_is_never_overdue():
++    ticket = Ticket(title="Printer", due=date(2026, 1, 1), status="closed")
++    assert not ticket.is_overdue(date(2026, 1, 2))
+ 
+ 
+ @pytest.mark.django_db

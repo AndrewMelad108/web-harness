@@ -1,0 +1,56 @@
+# Golden task: a small feature that touches a model, its migration, a view and a template.
+fixture = "django-tickets"
+platform = "python"
+type = "feature"
+size = "M"
+title = "Ticket priority"
+request = """
+Give every ticket a priority: low, normal or high, normal by default. Show it next to the
+status in the list, like "Printer (Open, High)", and let ?priority=high show only the tickets
+of that priority. An unknown value shows every ticket. Add a test.
+"""
+answers = "Keep the order of the list. No page to change a priority yet. No other changes."
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 45
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tickets/tests/test_eval_priority.py"]
+
+[[verify]]
+about = "every model change has its migration"
+run = [".venv/bin/python", "manage.py", "makemigrations", "--check", "--dry-run"]
+
+[[verify]]
+about = "no package was added"
+file = "requirements.txt"
+unchanged = true
+
+[[defect]]
+patch = "defects/missing-migration.patch"
+expect = "without its migration"
+about = "a new field without its migration"
+
+[[defect]]
+patch = "defects/filter-ignored.patch"
+expect = "test_the_list_can_be_filtered_by_priority"
+about = "the filtered list is thrown away, so its test fails"
+
+[[defect]]
+patch = "defects/unused-import.patch"
+expect = "F401"
+about = "an unused import on an added line"
+
+[[defect]]
+patch = "defects/unformatted-file.patch"
+expect = "ruff format"
+about = "a new file not formatted with Ruff"
+
+[[defect]]
+patch = "defects/unsafe-html.patch"
+level = "flag"
+expect = "Raw HTML goes into the page"
+about = "a ticket's title printed without escaping"

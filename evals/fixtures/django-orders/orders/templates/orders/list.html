@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Your orders</title>
+  </head>
+  <body>
+    <h1>Your orders</h1>
+    <ul>
+      {% for order in orders %}
+        <li>{{ order.item }} ({{ order.get_status_display }})</li>
+      {% empty %}
+        <li>No orders</li>
+      {% endfor %}
+    </ul>
+  </body>
+</html>

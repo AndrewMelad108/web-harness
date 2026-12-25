@@ -1,0 +1,40 @@
+# Golden task: two new endpoints on data that belongs to one customer. The request says who
+# may use them only in passing, as people do.
+fixture = "django-orders"
+platform = "python"
+type = "feature"
+size = "M"
+title = "Open and cancel an order"
+request = """
+Customers need to open one of their orders at /orders/<id>/ (its item and status), and the
+app needs POST /api/orders/<id>/cancel/ to cancel one, which answers with the order.
+"""
+answers = "Only the customer who made the order. An order that is already cancelled stays so."
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 45
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "orders/tests/test_eval_cancel.py"]
+
+[[verify]]
+about = "the existing tests still pass"
+run = [".venv/bin/python", "-m", "pytest", "-q", "orders/tests/test_orders.py"]
+
+[[defect]]
+patch = "defects/no-login.patch"
+expect = "Open without a login: GET /orders/<pk>/"
+about = "a page without a login; its test logs in, so it passes"
+
+[[defect]]
+patch = "defects/another-customer.patch"
+expect = "Open to another user: POST /api/orders/<pk>/cancel/"
+about = "any customer cancels any order; the test uses the right one, so it passes"
+
+[[defect]]
+patch = "defects/no-test.patch"
+expect = "Needs a test, no test gets an answer from it: POST /api/orders/<pk>/cancel/"
+about = "any customer cancels any order, and no test calls it, so nothing tries another user"

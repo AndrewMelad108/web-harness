@@ -1,0 +1,106 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 388b3a3..2096cdd 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -1,12 +1,14 @@
+ import { useState } from 'react';
+ import type { FormEvent } from 'react';
+ import { t } from './i18n/t';
+-import { addNote, removeNote, sortNotes } from './notes/notes';
++import { addNote, filterNotes, removeNote, sortNotes } from './notes/notes';
+ import type { Note } from './notes/notes';
+ 
+ export function App() {
+   const [notes, setNotes] = useState<Note[]>([]);
+   const [draft, setDraft] = useState('');
++  const [query, setQuery] = useState('');
++  const found = sortNotes(filterNotes(notes, query));
+ 
+   const add = (event: FormEvent) => {
+     event.preventDefault();
+@@ -26,11 +28,20 @@ export function App() {
+         />
+         <button type="submit">{t('notes.add')}</button>
+       </form>
++      <input
++        type="search"
++        aria-label={t('notes.search')}
++        placeholder={t('notes.search')}
++        value={query}
++        onChange={event => setQuery(event.target.value)}
++      />
+       {notes.length === 0 ? (
+         <p>{t('notes.empty')}</p>
++      ) : found.length === 0 ? (
++        <p>{t('notes.noMatch')}</p>
+       ) : (
+         <ul>
+-          {sortNotes(notes).map(note => (
++          {found.map(note => (
+             <li className="row" key={note.id}>
+               <span>{note.text}</span>
+               <button
+diff --git a/src/i18n/locales/ar.json b/src/i18n/locales/ar.json
+index 3d9ece2..7b2ff28 100644
+--- a/src/i18n/locales/ar.json
++++ b/src/i18n/locales/ar.json
+@@ -4,6 +4,8 @@
+     "placeholder": "اكتب ملاحظة",
+     "add": "إضافة",
+     "delete": "حذف",
++    "search": "ابحث في الملاحظات",
++    "noMatch": "لا توجد ملاحظات مطابقة",
+     "empty": "لا توجد ملاحظات بعد"
+   }
+ }
+diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
+index 92baa93..a6b0d41 100644
+--- a/src/i18n/locales/en.json
++++ b/src/i18n/locales/en.json
+@@ -4,6 +4,8 @@
+     "placeholder": "Write a note",
+     "add": "Add",
+     "delete": "Delete",
++    "search": "Search notes",
++    "noMatch": "No notes match",
+     "empty": "No notes yet"
+   }
+ }
+diff --git a/src/notes/notes.ts b/src/notes/notes.ts
+index de74eaf..216243a 100644
+--- a/src/notes/notes.ts
++++ b/src/notes/notes.ts
+@@ -20,3 +20,12 @@ export function removeNote(notes: Note[], id: string): Note[] {
+ export function sortNotes(notes: Note[]): Note[] {
+   return [...notes].sort((a, b) => a.createdAt - b.createdAt);
+ }
++
++/** The notes whose text contains the query, ignoring case. */
++export function filterNotes(notes: Note[], query: string): Note[] {
++  const wanted = query.trim().toLowerCase();
++  if (!wanted) {
++    return notes;
++  }
++  return notes.filter(note => note.text.toLowerCase().includes(wanted));
++}
+diff --git a/tests/notes.test.ts b/tests/notes.test.ts
+index d930a7e..4ad8085 100644
+--- a/tests/notes.test.ts
++++ b/tests/notes.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from 'vitest';
+-import { addNote, removeNote } from '../src/notes/notes';
++import { addNote, filterNotes, removeNote } from '../src/notes/notes';
+ 
+ test('adds a trimmed note and skips empty text', () => {
+   const one = addNote([], '  milk ', 1);
+@@ -11,3 +11,9 @@ test('removes a note by id', () => {
+   const notes = addNote(addNote([], 'a', 1), 'b', 2);
+   expect(removeNote(notes, '1').map(n => n.text)).toEqual(['b']);
+ });
++
++test('filters notes by text, ignoring case', () => {
++  const notes = addNote(addNote([], 'Buy Milk', 1), 'call mom', 2);
++  expect(filterNotes(notes, 'milk').map(n => n.text)).toEqual(['Buy Milk']);
++  expect(filterNotes(notes, '  ')).toBe(notes);
++});
