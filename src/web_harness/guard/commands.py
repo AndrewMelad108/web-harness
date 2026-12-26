@@ -25,12 +25,13 @@ _KEYWORDS |= {"!", "coproc"}
 # Programs that run another program -> their options: the short ones that take a value, the
 # other short ones, the long ones that take a value, the other long ones. After an option that
 # is not here, the guard cannot tell whether the next word is its value or the program.
+# The ones that write a file are left out, so that it asks: time -o, parallel --results.
 _WRAPPERS = {
     "sudo": ("ugpCrtThUDR", "", "user group prompt host close-from chdir", ""),
     "doas": ("uC", "", "", ""),
     "env": ("uCaP", "iv0S", "unset chdir argv0", "ignore-environment null debug split-string"),
     "nohup": ("", "", "", ""),
-    "time": ("fo", "pvaql", "format output", "portability verbose append quiet"),
+    "time": ("f", "pvaql", "format", "portability verbose append quiet"),
     "nice": ("n", "0123456789", "adjustment", ""),
     "command": ("", "pvV", "", ""),
     "builtin": ("", "", "", ""),
@@ -59,8 +60,7 @@ _WRAPPERS = {
     "chrt": ("TPD", "abfiordmpvR", "", "batch fifo idle other rr all-tasks max pid verbose"),
     "parallel": (
         "jNnaCdILSsPEJD", "kmXqrtuvpx0",
-        "jobs joblog colsep delimiter arg-file max-args max-procs tmpdir results delay timeout "
-        "retries halt",
+        "jobs colsep delimiter arg-file max-args max-procs delay timeout retries halt",
         "keep-order will-cite bar progress eta tag line-buffer dry-run null verbose group "
         "ungroup no-notice no-run-if-empty xargs quote",
     ),
@@ -331,10 +331,10 @@ def _own_options(name: str, args: list[Word]) -> tuple[int, bool]:
         if option == "--":
             break
         if option.startswith("--"):
-            if option[2:] in long_values.split():
-                at += 1
-            elif "=" not in option:
-                known = known and option[2:] in [*long_flags.split(), "help", "version"]
+            long, equals, _ = option[2:].partition("=")
+            takes = long in long_values.split()
+            at += takes and not equals
+            known = known and (takes or long in [*long_flags.split(), "help", "version"])
             continue
         for index, letter in enumerate(option[1:], 2):
             if letter in values:
@@ -959,6 +959,8 @@ class _Reader:
         """script -c 'git push' log, or `script log git push` on a Mac."""
         found, others = options(args, "cEIOBTmo", ("--command",))
         codes = [value for name, value in found if name == "-c" or name.startswith("--c")]
+        logs = [v for name, v in found if name in ("-B", "-I", "-O", "-T") or "--log" in name]
+        self.targets += [*others[:1], *logs]
         if len(others) > 1:
             codes.append(_code(others[1:]))
         for code in codes:

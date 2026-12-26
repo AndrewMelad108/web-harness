@@ -492,6 +492,8 @@ class PolicyTests(TempHomeTestCase):
             "parallel git {} -m x ::: commit",
             "script -qc 'git commit -m x' /dev/null",
             "script -q /dev/null git commit -m x",
+            "script -qc ls .claude/settings.json",
+            "script -O .claude/settings.json -c ls",
             "env A=1",
         )
         ask = (
@@ -506,6 +508,9 @@ class PolicyTests(TempHomeTestCase):
             "env --uns A git status",
             "parallel --shuf ls ::: b",
             "parallel -Z a ls ::: b",
+            "parallel --results .claude ls ::: b",
+            "parallel --results=.claude ls ::: b",
+            "time -o .claude/settings.json ls",
             "{g..g..1}it commit",
         )
         allow = (
@@ -517,6 +522,7 @@ class PolicyTests(TempHomeTestCase):
             "timeout --signal=KILL --foreground 60 npm test",
             "nice -10 npm test",
             "time -p npm test",
+            "script -qc 'npm test' /dev/null",
             "git ls-files -z | xargs -0 -n1 -P4 wc -l",
             "git diff --name-only | xargs --no-run-if-empty npx prettier --check",
             "env git -C src status",
