@@ -444,6 +444,7 @@ class PolicyTests(TempHomeTestCase):
             "'case' x in; git commit -m x",
             "C=case; $C x in; git commit -m x",
             "echo $(case x\nin x) git commit -m x;; esac)",
+            "echo $({ case x in x) git commit -m x;; esac; })",
             "$(date +git) commit -m x; git commit -m x",
         )
         allow = (
@@ -460,7 +461,11 @@ class PolicyTests(TempHomeTestCase):
             "cat <<$X\na\n$X",
             "$(date +git) push",
             "case x in a) ls",
+            "ls )",
+            "echo ${X:-(}; ls; echo )}",
+            "echo ${X:-\\$(}; ls; echo )}",
             "echo ${X:-'}'; ls; echo '}'}",
+            'echo ${X:-\'"\'"}"}; ls',
             'echo ${X:-"("}; ls; echo ")}"',
         )
         self.check({Verdict.ASK: ask})
@@ -469,7 +474,10 @@ class PolicyTests(TempHomeTestCase):
         deny = (
             "env git commit -m -S x",
             "env -iS 'git commit -m x'",
-            "env --uns A git commit -m x",
+            "env --unset A git commit -m x",
+            "setsid --ctty git commit -m x",
+            "setsid --c git commit -m x; git commit -m x",
+            "parallel --jobs 4 'git commit -m' ::: x",
             "flock /tmp/l -c 'git commit -m x'",
             "watch 'git commit -m x'",
             "parallel 'git commit -m' ::: x",
@@ -488,6 +496,9 @@ class PolicyTests(TempHomeTestCase):
             "echo ls | script log",
             "env -C .web-harness touch a",
             "env --c .web-harness touch a",
+            "env --uns A git status",
+            "flock --wait 5 /tmp/l ls",
+            "parallel --tmpdir a ls ::: b",
         )
         allow = (
             "ls | xargs -I{} cat {}",
@@ -495,6 +506,8 @@ class PolicyTests(TempHomeTestCase):
             "parallel -j4 npx prettier --check ::: a.ts b.ts",
             "watch -n 1 ls",
             "flock /tmp/l npm run build",
+            "timeout --signal=KILL --foreground 60 npm test",
+            "git diff --name-only | xargs --no-run-if-empty npx prettier --check",
             "env git -C src status",
         )
         self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})

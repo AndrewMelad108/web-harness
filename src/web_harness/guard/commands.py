@@ -28,13 +28,24 @@ _WRAPPERS = {
     "command": "", "builtin": "", "exec": "a", "xargs": "InPLsdEaJRS", "timeout": "sk",
     "gtimeout": "sk", "stdbuf": "ioe", "ionice": "cn", "setsid": "", "flock": "wE",
     "watch": "nq", "caffeinate": "tw", "busybox": "", "unbuffer": "", "taskset": "", "chrt": "",
-    "parallel": "jNn",
+    "parallel": "jNnaCdILSsP",
 }  # fmt: skip
+# Their long options, by their full names. The guard asks about any other one, or a short form
+# of one: it cannot tell whether the next word is its value or the program.
 _LONG_VALUES = {
     "--signal", "--kill-after", "--unset", "--chdir", "--adjustment", "--output", "--format",
     "--input", "--error", "--class", "--classdata", "--max-args", "--max-procs", "--delimiter",
     "--arg-file", "--max-chars", "--user", "--group", "--interval", "--timeout", "--prompt",
-    "--host", "--close-from",
+    "--host", "--close-from", "--jobs", "--joblog", "--colsep", "--conflict-exit-code",
+}  # fmt: skip
+_LONG_FLAGS = {
+    "--", "--help", "--version", "--verbose", "--quiet", "--null", "--ignore-environment",
+    "--debug", "--no-run-if-empty", "--interactive", "--exit", "--open-tty", "--replace",
+    "--foreground", "--preserve-status", "--portability", "--append", "--shared", "--exclusive",
+    "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--command", "--ctty", "--fork",
+    "--differences", "--no-title", "--beep", "--errexit", "--chgexit", "--color", "--exec",
+    "--precise", "--no-wrap", "--cpu-list", "--ignore", "--split-string", "--keep-order",
+    "--will-cite", "--bar", "--progress", "--tag", "--line-buffer", "--dry-run",
 }  # fmt: skip
 # Builtins that give variables a value nobody knows yet -> their options that take a value.
 _READS = {"read": "dinNptu", "mapfile": "dnOsuCc", "readarray": "dnOsuCc", "getopts": ""}
@@ -260,11 +271,6 @@ def _program_name(word: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _takes_value(option: str) -> bool:
-    """Whether the next word belongs to a wrapper's long option: --chdir, --ch."""
-    return len(option) > 2 and any(name.startswith(option) for name in _LONG_VALUES)
-
-
 def _env_script(args: list[Word]) -> tuple[Word, list[Word]] | None:
     """The text of env's own -S option and the words after it."""
     rest = list(args)
@@ -274,7 +280,7 @@ def _env_script(args: list[Word]) -> tuple[Word, list[Word]] | None:
             text = part(option, option.partition("=")[2])
             return (text, rest) if "=" in option else (rest[0], rest[1:]) if rest else None
         if option.startswith("--"):
-            rest = rest[_takes_value(option) :]
+            rest = rest[option in _LONG_VALUES :]
             continue
         for index, letter in enumerate(option[1:], 2):
             if letter == "S":
@@ -304,7 +310,7 @@ def _skip_options(rest: list[Word], short: str) -> list[Word]:
         if option == "--":
             break
         if option.startswith("--"):
-            if _takes_value(option) and rest:
+            if option in _LONG_VALUES and rest:
                 rest.pop(0)
             continue
         for index, letter in enumerate(option[1:], 2):
@@ -427,22 +433,31 @@ class _Reader:
 
     def _braced(self) -> str:
         """What stands between ${ and its own }."""
-        start, open_, brackets = self.at, 1, 0
+        start, open_, brackets, quote = self.at, 1, 0, ""
         while self.at < len(self.text) and open_:
             char = self.text[self.at]
-            self.at += 2 if char == "\\" else 1
-            if char in "()":
-                brackets = max(0, brackets + (1 if char == "(" else -1))
+            self.at += 2 if char == "\\" and not quote else 1
+            if quote:
+                if char == quote:
+                    quote = ""
+                elif char in "(){}\\`":  # whether it counts depends on where the ${ stands
+                    self._doubt("where a ${...} ends is not clear")
+            elif char in "'\"`":
+                quote = char
+            elif char == "$" and self._next("("):
+                brackets += 1
+            elif char == "(":  # it needs no ) of its own
+                self._doubt("where a ${...} ends is not clear")
+            elif char == ")":
+                brackets = max(0, brackets - 1)
             elif char == "}" and not brackets:
                 open_ -= 1
             elif char == "$" and not brackets and self._next("{"):
                 open_ += 1
-        body = self.text[start : self.at if open_ else self.at - 1]
-        marks = [body.count(quote) for quote in "'\"`"]
-        # A } or a bracket inside quotes does not count for the shell.
-        if open_ or any(n % 2 for n in marks) or any(marks) and re.search(r"[()\\]", body):
-            self._doubt("where a ${...} ends is not clear")
-        return body
+        if open_:
+            self._doubt("a bracket is not closed")
+            return self.text[start:]
+        return self.text[start : self.at - 1]
 
     def _dollar(self) -> Word:
         """After a $ sign."""
@@ -665,7 +680,8 @@ class _Reader:
                     continue
                 self._subshell(")")
                 piped = False
-            elif self._next(")"):  # the pattern of a case: a) or b)
+            elif self._next(")"):
+                self._doubt("it closes a bracket that is not open")
                 words = []
             elif char in "<>":
                 if self._next("<(") or self._next(">("):
@@ -702,7 +718,7 @@ class _Reader:
         if len(names) >= MAX_NAMES:
             self._doubt("one of its patterns stands for too many files")
             return [word]
-        return [part(word, name) for name in names]
+        return [part(word, name) for name in names] if len(names) > 1 else [word]
 
     def _redirect(self, sign: str, stdin: dict[str, Word]) -> None:
         while self._next(" ") or self._next("\t"):
@@ -800,6 +816,11 @@ class _Reader:
             rest.pop(0)
             after = _skip_options(list(rest), _WRAPPERS[name])
             own = rest[: len(rest) - len(after)]
+            if any(
+                a.startswith("--") and "=" not in a and a not in _LONG_VALUES | _LONG_FLAGS
+                for a in own
+            ):
+                self._doubt(f"it does not know one of the options of {name}")
             if name == "env":
                 if any(re.match(r"-[iv0]*C|--c", a) for a in own):
                     self._doubt("env starts it in another folder")
