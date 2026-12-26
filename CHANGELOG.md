@@ -36,6 +36,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `echo x>file`, `sed -Ei`, `cat .en*`, `$HOME`, `cd`, `gh api -XDELETE`, `git -c alias.x=...`,
   `curl --json`, `npx github:someone/prettier`, `uvx` and `python -mweb_harness`. It asks when
   it cannot tell what a command runs, and refuses when it fails itself.
+- The guard follows every value a variable can have, also in loops, functions and subshells. It
+  reads the command given as text to `flock -c`, `watch`, `parallel`, `script -c` and
+  `xargs -I`, and counts the folder in `git -C`, `curl --output-dir` and `wget -P`. `npx`, `npm`,
+  `uvx` and `uv run` ask when an option or a variable can change where a package comes from.
 - `web-harness connect` keeps a secret in a service's address in the credential store. It used
   to write it to the settings file.
 - After a login in a browser test, the password is also taken out of fields in shadow roots

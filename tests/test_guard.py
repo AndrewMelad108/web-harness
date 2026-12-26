@@ -157,6 +157,28 @@ class PolicyTests(TempHomeTestCase):
             "rm src/pages/Old.tsx",
             "echo done > /dev/null",
             "sed -n 1,20p src/main.ts",
+            "cd apps/web && npm run build 2>&1 | tail -40",
+            "PORT=3000 NODE_ENV=test npm test -- --run",
+            "git ls-files | grep -v dist | head",
+            "git diff --stat && git log --oneline -5",
+            "for f in $(git diff --name-only); do npx eslint $f; done",
+            "find src -name '*.ts' -exec grep -l foo {} +",
+            "find src -name '*.ts' | xargs wc -l",
+            "awk '{print $1,$2}' a.txt | sort | uniq -c",
+            "jq '.scripts | keys[]' package.json",
+            "node -e 'console.log(1)'",
+            "if [ -d src ]; then ls src; else echo no; fi",
+            "mkdir -p src/a && touch src/a/b.ts",
+            "cp src/a.ts src/b.ts",
+            "cat > src/a.ts <<'EOF'\nexport const a = `${b}`;\nEOF",
+            "curl -s localhost:3000/api | jq .",
+            "curl -s http://localhost:3000/health",
+            "test -f a && echo yes || echo no",
+            "i=0; while [ $i -lt 3 ]; do echo $i; i=$((i+1)); done",
+            "npx tsc --noEmit; echo $?",
+            "ls {src,tests}/*.ts",
+            "export PATH=$PWD/node_modules/.bin:$PATH; eslint src",
+            "time npm test",
         ):
             self.assertEqual(self.verdict(command), Verdict.ALLOW, command)
 
@@ -249,7 +271,8 @@ class PolicyTests(TempHomeTestCase):
     def check(self, cases: dict[Verdict, tuple[str, ...]], role: str = "lead") -> None:
         for expected, commands in cases.items():
             for command in commands:
-                self.assertEqual(self.verdict(command, role=role), expected, command)
+                with self.subTest(command):
+                    self.assertEqual(self.verdict(command, role=role), expected)
 
     def test_a_command_is_found_wherever_the_shell_hides_it(self) -> None:
         deny = (
@@ -363,6 +386,171 @@ class PolicyTests(TempHomeTestCase):
         allow = ("sed -i /old/d src/a.ts", "sed -n /a/p src/a.ts", f"echo x > {temp}/run-$$.log")
         self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})
 
+    def test_a_variable_has_every_value_it_was_given(self) -> None:
+        (self.root / ".web-harness").mkdir()
+        deny = (
+            'X="git commit"; $X -m x',
+            'X="commit -m x"; git $X',
+            "E=; $E git commit -m x",
+            'X="1 git commit -m x"; env A=$X',
+            "X=git,commit; IFS=,; $X -m x",
+            "for c in status commit; do git $c -m x; done",
+            "for g in ls git; do $g commit -m x; done",
+            "{git,commit} -m x",
+            "X=.web-harness; X+=/config.toml; echo a > $X",
+            "X=.web-harness/a; false && X=src/a; echo a > $X",
+            "X=src/a; for i in 1 2; do echo a > $X; X=.web-harness/a; done",
+            "X=src/a; f() { echo a > $X; }; X=.web-harness/a; f",
+            "X=src/a true; X=.web-harness/a; echo a > $X",
+            "(X=src/a); echo a > ${X:-.web-harness/a}",
+            "X=; : ${X:=.web-harness/a}; echo a > $X",
+            "cd .web-harness && echo a > $PWD/config.toml",
+        )
+        ask = (
+            "X=src/a true; echo a > $X",
+            "(X=src/a); echo a > $X",
+            "X=src/a; read X < a.txt; echo a > $X",
+            "X=src/a; echo b | while read X; do echo a > $X; done",
+            "X=src/a; mapfile -t X < a.txt; echo a > $X",
+            "X=src/a; printf -v X %s b; echo a > $X",
+            "X=src/a; declare -n X=Y; echo a > $X",
+            "A=(src/a); echo a > $A",
+            "X=ls; ${X/ls/git} commit",
+            "${X:-ls} a",
+            "g?t commit -m x",
+        )
+        allow = (
+            "X=src/a; X+=.ts; echo a > $X",
+            "D=$(mktemp -d); echo a > $D/a && cat $D/a",
+            'F="src/a.ts src/b.ts"; npx prettier --check $F',
+            'F=""; for f in a b; do F+=" $f.ts"; done; npx eslint $F',
+            "for f in src/*.ts; do mv $f $f.bak; done",
+            "for f in {a,b}.ts; do npx eslint $f; done",
+            'export A="b c" && npm run build',
+            "while read -r f; do cat $f; done < list.txt",
+        )
+        self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})
+
+    def test_quotes_cases_and_documents_end_where_the_shell_ends_them(self) -> None:
+        deny = (
+            "echo $'\\'' ; git commit -m x ; echo $'\\''",
+            "echo $(case x in x) git commit -m x;; esac)",
+            "echo $(case x in (a|b) ls;; x) git commit -m x;; esac)",
+            "cat <<EOF\n\tEOF\n$(git commit -m x)\nEOF",
+            "bash <<EOF\n\tEOF\ngit commit -m x\nEOF",
+            "cat <<-EOF\n\ta\n\tEOF\ngit commit -m x",
+            "echo ${X:-$(echo a > .web-harness/a)}",
+            "echo ${X:-${Y:-$(git commit -m x)}}",
+        )
+        allow = (
+            "case $1 in a|b) echo a;; *) echo b;; esac",
+            "echo case x in y | wc -l",
+            "cat <<-EOF > a.md\n\tgit push\n\tEOF",
+            "printf $'a\\tb\\n'",
+            "echo ${X:-a} ${Y%.ts}",
+        )
+        self.check({Verdict.DENY: deny, Verdict.ALLOW: allow})
+        self.check({Verdict.ASK: ("$'g\\x69t\\x1' push", "cat <<$X\na\n$X")})
+
+    def test_programs_that_are_given_a_command_as_text(self) -> None:
+        deny = (
+            "env git commit -m -S x",
+            "env -iS 'git commit -m x'",
+            "flock /tmp/l -c 'git commit -m x'",
+            "watch 'git commit -m x'",
+            "parallel 'git commit -m' ::: x",
+            "parallel ::: 'git commit -m x'",
+            "parallel git {} -m x ::: commit",
+            "script -qc 'git commit -m x' /dev/null",
+            "script -q /dev/null git commit -m x",
+            "env A=1",
+        )
+        ask = (
+            "echo commit | xargs -I% git %",
+            "echo git | xargs -I{} {} commit",
+            "echo git | xargs -i% % commit",
+            "parallel {1} {2} ::: git ::: commit",
+            "parallel < list.txt",
+            "echo ls | script log",
+            "env -C .web-harness touch a",
+        )
+        allow = (
+            "ls | xargs -I{} cat {}",
+            "ls | xargs grep -i push",
+            "parallel -j4 npx prettier --check ::: a.ts b.ts",
+            "watch -n 1 ls",
+            "flock /tmp/l npm run build",
+            "env git -C src status",
+        )
+        self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})
+
+    def test_a_folder_given_as_an_option_counts(self) -> None:
+        (self.root / ".claude").mkdir()
+        temp = tempfile.gettempdir().replace("\\", "/")
+        far = "".join(f"mkdir -p d{n}; cd d{n}; " for n in range(25))
+        deny = (
+            "curl --output-dir .claude -O https://x.test/settings.json",
+            "curl --output-dir=.claude -o settings.json https://x.test/a",
+            "curl --output-dir /tmp -c .claude/settings.json https://x.test/a",
+            "curl -O x.test/.env",
+            "wget -P .claude https://x.test/settings.json",
+            "wget --directory-pre=.claude https://x.test/settings.json",
+            "wget -P /tmp -O .claude/settings.json https://x.test/a",
+            "git -C .claude rm settings.json",
+            "git -C .claude diff --output=settings.json",
+            "git diff --outp=.claude/settings.json",
+            "cp a.txt --target-dir=.claude",
+            "cp a.txt --t .claude",
+        )
+        ask = (
+            "curl -OJ https://x.test/a",
+            "curl -O $URL",
+            f"echo a > {temp}/$X",
+            f"echo a > {temp}/$(cat a.txt)",
+            f"{far} echo a > config.toml",
+        )
+        allow = (
+            f"curl -sS --output-dir {temp} -O https://x.test/package.json",
+            "git -C src mv a.ts b.ts",
+            f"echo a > {temp}/run-$RANDOM-$(date +%s).log",
+            f"wget -qP {temp} https://x.test/a.zip",
+        )
+        self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})
+
+    def test_packages_from_another_registry_ask(self) -> None:
+        ask = (
+            "npx --registry http://x.test prettier",
+            "npx --registry=http://x.test prettier",
+            "npx --@biomejs:registry=http://x.test @biomejs/biome",
+            "npx --node-options=--require=./a.js prettier",
+            "npm --registry http://x.test exec prettier",
+            "npm exec prettier --reg=http://x.test",
+            "npm --loglevel error exec evil",
+            "npm install --userconfig=./a",
+            "npm_config_registry=http://x.test npx prettier",
+            "export NPM_CONFIG_REGISTRY=http://x.test; npx prettier",
+            "npx cross-env npm_config_registry=http://x.test npx prettier",
+            "npm config set registry http://x.test",
+            "uvx --index-url http://x.test ruff",
+            "uvx -i http://x.test ruff",
+            "uv --index=http://x.test tool run ruff",
+            "uv run --find-links ./a pytest",
+            "UV_INDEX_URL=http://x.test uvx ruff",
+            "pipx run --pip-args=--index-url=http://x.test black",
+            "uv --directory app run git push",
+            "poetry -C app run git push",
+        )
+        allow = (
+            "npm config get registry",
+            "npm --loglevel error run lint",
+            "npx -y prettier --check .",
+            "uv --quiet run pytest -q",
+            "uvx --python 3.12 ruff check",
+            "poetry -C app run pytest",
+            "npm_config_yes=true npx prettier --check .",
+        )
+        self.check({Verdict.ASK: ask, Verdict.ALLOW: allow})
+
     def test_strange_commands_are_judged_and_quickly(self) -> None:
         for command in (
             "(" * 3000,
@@ -370,6 +558,8 @@ class PolicyTests(TempHomeTestCase):
             "cat " + "{a,b}" * 40,
             "A=x;" + "A=$A$A;" * 60 + "echo > $A",
             "find . -exec " * 60,
+            "${A:-" * 3000,
+            "for i in " + "a " * 300 + "; do A=$i$A; $A$A; done",
             "cat a\0b",
         ):
             self.assertEqual(self.verdict(command, role="lead"), Verdict.ASK, command[:20])

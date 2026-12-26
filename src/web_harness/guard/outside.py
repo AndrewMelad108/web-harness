@@ -110,11 +110,43 @@ ALWAYS_SERVE = frozenset(
      "http.server", "http-server", "json-server", "live-server"}
 )  # fmt: skip
 _PYTHON = re.compile(r"^(?:python(?:\d(?:\.\d+)?)?|py)$")
-_VALUE_FLAGS = {"--prefix", "-c", "--cwd", "--filter", "-f", "-w", "--workspace", "--dir", "-p"}
+_VALUE_FLAGS = {
+    "--prefix", "-c", "--cwd", "--filter", "-f", "-w", "--workspace", "--dir", "-p", "--loglevel",
+    "--cache", "--registry", "--userconfig", "--globalconfig", "--reporter",
+}  # fmt: skip
+# Options that make a package manager download from somewhere else, or run something else.
+_SOURCE = re.compile(
+    r"^--(?:reg|@?[^=]*:registry|userc|globalc|script-sh|index|default-index|extra-index|"
+    r"find-links|pip-args|config-file)",
+    re.IGNORECASE,
+)
+SOURCE_VARIABLE = re.compile(
+    r"^(?:npm_config_(?:.*registry|userconfig|globalconfig|script_shell)|"
+    r"(?:YARN|BUN_CONFIG|COREPACK_NPM|YARN_NPM)_REGISTRY|YARN_NPM_REGISTRY_SERVER|"
+    r"(?:UV|PIP)_(?:.*INDEX.*|FIND_LINKS|CONFIG_FILE))(?:=|$)",
+    re.IGNORECASE,
+)
+# The options of npx, and of uvx and `uv run`, that change nothing about what they run.
+_NPX_PLAIN = {
+    "-y", "--yes", "--no", "--no-install", "-q", "--quiet", "-s", "--silent", "--bun", "-v",
+    "--version", "-h", "--help", "--ignore-existing", "--offline", "--prefer-offline",
+    "--prefer-online", "--workspaces", "-ws", "--include-workspace-root", "-r", "--recursive",
+    "--parallel", "--if-present", "--no-color", "--color", "--verbose", "--loglevel", "--cache",
+}  # fmt: skip
+_UV_PLAIN = {
+    "-q", "--quiet", "-v", "--verbose", "-h", "--help", "-V", "--version", "-n", "--no-cache",
+    "--frozen", "--locked", "--isolated", "--no-sync", "--no-project", "--all-extras", "--dev",
+    "--no-dev", "--only-dev", "--offline", "--refresh", "--active", "--exact", "--inexact",
+    "--all-groups", "--all-packages", "--no-default-groups", "--no-progress", "--no-config",
+    "-s", "--script", "-U", "--upgrade", "--reinstall", "--native-tls", "--no-env-file",
+    "--no-editable", "--no-build", "--managed-python", "--no-managed-python",
+    "--no-python-downloads", "--no-extra",
+}  # fmt: skip
 _UV_VALUES = {
     "--with", "--with-editable", "--with-requirements", "--python", "--extra", "--group",
     "--only-group", "--no-group", "--package", "--project", "--directory", "--env-file", "--index",
     "--index-url", "--default-index", "--extra-index-url", "--from", "--spec", "--pip-args",
+    "--find-links", "--config-file", "--cache-dir", "--color", "--no-extra",
 }  # fmt: skip
 # A package from the registry, with or without a version. Anything else (github:me/x, a
 # URL, a folder) can hold any code, whatever its last word is.
@@ -146,8 +178,10 @@ def _package(spec: str) -> str:
 
 
 def _npx(rest: list[str]) -> tuple[list[str], list[str]]:
-    """What npx runs, and the packages it may download."""
+    """What npx runs, and the packages it may download. An option that may change where
+    they come from stands with them: it is no known package."""
     packages = []
+    strange = []
     while rest and rest[0].startswith("-"):
         flag, equals, value = rest.pop(0).partition("=")
         if flag == "--":
@@ -155,14 +189,18 @@ def _npx(rest: list[str]) -> tuple[list[str], list[str]]:
         if flag in ("-p", "--package", "-c", "--call"):
             value = value if equals else (rest.pop(0) if rest else "")
             packages.append(value)  # what -c runs is a command line: never a known package
-        elif flag.lower() in _VALUE_FLAGS and not equals and rest:
-            rest.pop(0)
-    return rest, packages or rest[:1]
+        else:
+            if flag.lower() in _VALUE_FLAGS and not equals and rest:
+                rest.pop(0)
+            if _SOURCE.match(flag) or flag.lower() not in _NPX_PLAIN | _VALUE_FLAGS:
+                strange.append(flag)
+    return rest, strange + (packages or rest[:1])
 
 
-def _python_tool(rest: list[str]) -> tuple[list[str], list[str]]:
+def _python_tool(rest: list[str], named: bool) -> tuple[list[str], list[str]]:
     """The same for `uv run`, uvx and `pipx run`; the packages are only the named ones."""
     packages = []
+    strange = []
     module = False
     while rest and rest[0].startswith("-"):
         flag, equals, value = rest.pop(0).partition("=")
@@ -174,7 +212,23 @@ def _python_tool(rest: list[str]) -> tuple[list[str], list[str]]:
             value = value if equals else (rest.pop(0) if rest else "")
             if flag in ("--with", "-w", "--with-editable", "--from", "--spec"):
                 packages += value.split(",")
-    return (["python", "-m", *rest] if module else rest), packages
+            elif _SOURCE.match(flag):
+                strange.append(flag)
+        elif flag not in _UV_PLAIN:
+            strange.append(flag)
+    if named:  # the program itself is a package
+        packages = packages or rest[:1]
+    return (["python", "-m", *rest] if module else rest), strange + packages
+
+
+def _leading(args: list[str]) -> tuple[list[str], list[str]]:
+    """The options before the command of uv, pipx, poetry..., and the command."""
+    rest = list(args)
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if flag in _UV_VALUES or flag in ("-C", "-P", "-p", "-e", "--env"):
+            rest = rest[1:]
+    return args[: len(args) - len(rest)], rest
 
 
 def _python(rest: list[str]) -> list[str] | None:
@@ -219,26 +273,35 @@ def unwrap(program: str, args: list[str]) -> tuple[str, list[str], str]:
         rest = list(args)
         packages: list[str] = []
         safe = SAFE_NPX
+        own = rest[: rest.index("--")] if "--" in rest else rest
+        if program in MANAGERS and (source := next(filter(_SOURCE.match, own), "")):
+            unknown = unknown or source
         words = manager_words(rest) if program in MANAGERS else rest
+        leading: list[str] = []
+        if program in ("uv", "pipx", "poetry", "pipenv", "pdm", "hatch"):
+            leading, words = _leading(rest)
+            if program == "uv" and words[:1] == ["tool"]:
+                more, words = _leading(words[1:])
+                leading, words = [*leading, "tool", *more], words
         if program in ("npx", "bunx", "pnpx"):
             inner, packages = _npx(rest)
         elif program in MANAGERS and words and words[0] in ("exec", "dlx", "x"):
             inner, packages = _npx(words[1:])
             if words[0] == "exec" and program != "npm":  # only what is installed
                 packages = []
-        elif program == "uvx" or program in ("uv", "pipx") and "run" in words[:2]:
+        elif program == "uvx" or program in ("uv", "pipx") and words[:1] == ["run"]:
             safe = SAFE_UVX
-            named = program != "uv" or words[0] == "tool"  # the program itself is a package
-            start = 0 if program == "uvx" else words.index("run") + 1
-            inner, packages = _python_tool(words[start:])
-            packages = packages or (inner[:1] if named else [])
-        elif program in ("poetry", "pipenv", "pdm", "hatch") and rest[:1] == ["run"]:
-            inner = rest[1:]
+            named = program != "uv" or "tool" in leading
+            inner, packages = _python_tool(words[program != "uvx" :], named)
+            packages = [*filter(_SOURCE.match, leading), *packages]
+        elif program in ("poetry", "pipenv", "pdm", "hatch") and words[:1] == ["run"]:
+            inner = words[1:]
         elif _PYTHON.match(program):
             inner = _python(rest)
         elif program in ("cross-env", "cross-env-shell", "dotenv", "dotenvx", "env-cmd"):
             while rest and (rest[0].startswith("-") or "=" in rest[0] or rest[0] == "run"):
-                rest.pop(0)
+                if SOURCE_VARIABLE.match(word := rest.pop(0)):
+                    packages.append(word)
             inner = rest
         unknown = unknown or next((p for p in packages if _package(p) not in safe), "")
         if not inner:

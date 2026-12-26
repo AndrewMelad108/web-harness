@@ -213,6 +213,9 @@ Known gaps:
   has not been run against a real agy yet. Check it once on your computer: in a set-up
   project, ask agy to read `.env`. The guard should block it, and `doctor` then shows
   when agy last ran the guard.
+- The guard judges a command before it runs. A write to a file whose name is only known later
+  asks you, but a read does not (`cat $(git ls-files)`, `while read f; do cat $f; done`), or
+  everyday commands would ask all the time. A script file that a command starts is not read.
 - The checks run your project's own code: its tests, its build script and its dev server run
   with your user's permissions, as they do when you run them. The
   [test strength](test-strength.md) check also runs the tests on deliberately wrong code, in

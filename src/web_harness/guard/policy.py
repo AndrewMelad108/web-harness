@@ -21,7 +21,7 @@ from ..core import browser_session
 from ..mcp.catalog import HARNESS, TESTER_SERVERS
 from ..paths import PROJECT_DIRNAME
 from . import mcp_rules, outside
-from .commands import NOWHERE, Segment, Word, braces, is_interpreter, options, parse
+from .commands import NOWHERE, UNKNOWN, Segment, Word, braces, is_interpreter, options, parse, part
 from .globs import matches, normalize, secret_rule
 
 # The tester changes no file: it only uses the browser, in a browser test you approved.
@@ -160,6 +160,9 @@ SENDS = (
 )  # fmt: skip
 SAVES = ("--output", "--output-document", "--output-file", "--append-output", "--dump-header",
          "--cookie-jar", "--save-cookies", "--trace", "--trace-ascii", "--stderr")  # fmt: skip
+SAVES_INTO = ("--output-dir", "--directory-prefix")
+# Parts of a file's name that only the shell picks: they lead to no other folder.
+OWN_NUMBER = re.compile(r"\$(?:\$|(?:RANDOM|SECONDS|EPOCHSECONDS|PPID|UID|EUID)\b)")
 GH_API_SAFE = frozenset(
     {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview",
      "-i", "--include", "--cache", "--hostname", "--paginate", "--slurp", "--silent", "--verbose"}
@@ -264,7 +267,16 @@ def _is_open(word: str) -> bool:
 
 def _long(option: str, *names: str) -> bool:
     """Whether a long option is one of these, or the start of one: --del is --delete."""
-    return len(option) > 3 and any(name.startswith(option) for name in names)
+    return len(option) > 2 and any(name.startswith(option) for name in names)
+
+
+def _inside(folder: str, name: str) -> Word:
+    """A file in a folder, as unsure as the two of them."""
+    alone = not folder or Path(os.path.expanduser(name)).is_absolute()
+    path = Word(name if alone else f"{folder}/{name}")
+    path.open = _is_open(folder) or _is_open(name)
+    path.glob = any(getattr(word, "glob", False) for word in (folder, name))
+    return path
 
 
 def _pieces(word: str) -> list[str]:
@@ -335,7 +347,7 @@ class Policy:
         if rel is None:
             if (rule := self._home_secret(path)) is not None:
                 return _deny(f"{path} holds credentials ({rule}). Agents never read secrets.")
-            if re.match(r"^/proc/(?:.+/)?environ$", normalize(path)):
+            if re.match(r"^(?:[A-Za-z]:)?/proc/(?:.+/)?environ$", normalize(path)):
                 return _deny(f"{path} shows a program's secrets. Agents never read secrets.")
             return ALLOW
         rule = secret_rule(rel, self.secrets) or matches(rel + "/", self.secrets)
@@ -427,7 +439,9 @@ class Policy:
                     there = real
                     break
             current = there[:4]
-            seen = list(dict.fromkeys([*seen, *current]))[:20]
+            seen = list(dict.fromkeys([*seen, *there]))
+            lost = lost or len(there) > 4 or len(seen) > 20
+            seen = seen[:20]
         return seen, lost
 
     def _at(self, folder: Path, path: str) -> str:
@@ -467,7 +481,8 @@ class Policy:
             return []
         start = re.split(r"[$`]", word, maxsplit=1)[0]
         in_temp = Path(start).is_absolute() and self._in_temp(start)
-        if _is_open(word) and ".." not in word and in_temp:
+        ours = not re.search(r"[$`]", OWN_NUMBER.sub("", word))
+        if _is_open(word) and ".." not in word and in_temp and ours:
             return []
         relative = not Path(os.path.expanduser(word)).is_absolute()
         if _is_open(word) or lost and relative:
@@ -493,7 +508,10 @@ class Policy:
             sub, rest = self._git_words(args)
             found, others = options(rest)
             moved = others if sub in ("rm", "mv") else []
-            return moved + [value for name, value in found if name == "--output"]
+            moved = moved + [value for name, value in found if _long(name, "--output")]
+            for folder in reversed(self._git_folders(args)):
+                moved = [_inside(folder, name) for name in moved]
+            return moved
         if program in IN_PLACE:
             found, others = options(args, IN_PLACE[program])
             names = {name for name, _ in found}
@@ -510,7 +528,7 @@ class Policy:
         if program not in WRITERS:
             return []
         found, others = options(args, WRITERS[program], ("--target-directory",))
-        folders = [v for name, v in found if name in ("-t", "--target-directory")]
+        folders = [v for name, v in found if name == "-t" or _long(name, "--target-directory")]
         if program in ("tee", "truncate", "touch"):
             return others
         # A file copied into a folder keeps its name there.
@@ -527,15 +545,30 @@ class Policy:
     def _saved(self, program: str, args: list[str]) -> list[str]:
         """The files that curl or wget write."""
         curl = program == "curl"
-        found, others = options(args, CURL_VALUES if curl else WGET_VALUES, SAVES)
-        short = ("-o", "-D", "-c") if curl else ("-O", "-o", "-a")
-        saved = [v for name, v in found if name in short or _long(name, *SAVES)]
+        known = (*SAVES, *SAVES_INTO)
+        found, others = options(args, CURL_VALUES if curl else WGET_VALUES, known)
+        into = [
+            v for name, v in found
+            if name == "-P" and not curl or name not in SAVES and _long(name, *SAVES_INTO)
+        ]  # fmt: skip
+        # --output-dir is only for the files of -o and -O, and -P for the ones without -O.
+        named = [v for name, v in found if curl and (name == "-o" or _long(name, "--output"))]
+        short = ("-D", "-c") if curl else ("-O", "-o", "-a")
+        logs = SAVES[1:] if curl else SAVES
+        saved = [v for name, v in found if name in short or _long(name, *logs)]
         names = {name for name, _ in found}
         if names & {"-O", "--remote-name", "--remote-name-all"} if curl else "-O" not in names:
             for url in others:
-                last = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
-                saved.append(last if "://" in url and url.count("/") > 2 else "")
-        return [name for name in saved if name]
+                path = url.split("?", 1)[0].split("://", 1)[-1].rstrip("/")
+                if "/" in path or _is_open(url):
+                    named.append(part(url, path.rsplit("/", 1)[-1]))
+            header = ("--remote-header-name", "--content-disposition", "--trust-server-names")
+            if curl and "-J" in names or any(_long(name, *header) for name in names):
+                theirs = Word(UNKNOWN)  # the server picks the name
+                theirs.open = True
+                named.append(theirs)
+        named = [_inside(folder, name) for folder in into or [""] for name in named]
+        return [name for name in named + saved if name]
 
     def _layers(self, segment: Segment) -> list[Segment]:
         """The command, and the program that really runs behind `uv run`, `pnpm exec`..."""
@@ -586,6 +619,8 @@ class Policy:
             for v in [*segment.variables, *exported]
         ):
             return _ask("GIT_ variables can make git run other programs.", "command", raw)
+        if any(outside.SOURCE_VARIABLE.match(v) for v in [*segment.variables, *exported]):
+            return _ask("This changes where packages are downloaded from.", "command", raw)
         if program in ("web-harness", "web_harness", "wh"):
             return self._harness(args)
         if program == "git":
@@ -642,6 +677,9 @@ class Policy:
             return _ask(why, "command", raw)
         if self.role in SUBAGENT_ROLES and outside.never_ends(inner, rest):
             return self._endless(inner)
+        if unknown.startswith("-"):
+            why = f"`{unknown}` can change which package is downloaded and runs."
+            return _ask(why, "command", raw)
         if unknown:
             return _ask(f"This downloads and runs a package: `{unknown}`.", "command", raw)
         if inner not in outside.MANAGERS or depth > 3:
@@ -834,6 +872,15 @@ class Policy:
                 rest = rest[1:]
         return (rest[0], rest[1:]) if rest else ("", [])
 
+    def _git_folders(self, args: list[str]) -> list[str]:
+        """The folders git goes into before it starts: git -C a -C b."""
+        sub, rest = self._git_words(args)
+        before = args[: len(args) - len(rest) - bool(sub)]
+        folders = [
+            b for a, b in zip(before, before[1:], strict=False) if a in ("-C", "--work-tree")
+        ]
+        return folders + [part(a, a[12:]) for a in before if a.startswith("--work-tree=")]
+
     def _git(self, args: list[str]) -> Decision:
         raw = "git " + " ".join(args)
         sub, sub_args = self._git_words(args)
@@ -945,6 +992,12 @@ class Policy:
         publishing = "publish".startswith(sub) and len(sub) > 2
         if publishing or (sub == "npm" and "publish" in more):
             return _ask("Publishing a package needs your approval.", "command", raw)
+        if (
+            sub == "set"
+            or sub in ("config", "c")
+            and more[:1] not in ([], ["get"], ["list"], ["ls"])
+        ):
+            return _ask(f"This changes the settings of {program}.", "command", raw)
         if sub in ("init", "create", "innit") and more:
             return _ask("This downloads and runs a package.", "command", raw)
         if sub in NPM_ASK and more[:1] not in (["get"], ["list"], ["ls"]):
