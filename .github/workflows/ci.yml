@@ -34,12 +34,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        # The minutes of macOS and Windows cost more in a private repository, so they only
+        # run when you start the workflow by hand, with one version of Python.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         python: ["3.11", "3.12", "3.13"]
-        # Their minutes cost more in a private repository, so one version is enough.
-        include:
-          - {os: macos-latest, python: "3.13"}
-          - {os: windows-latest, python: "3.13"}
+        exclude:
+          - {os: macos-latest, python: "3.11"}
+          - {os: macos-latest, python: "3.12"}
+          - {os: windows-latest, python: "3.11"}
+          - {os: windows-latest, python: "3.12"}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
