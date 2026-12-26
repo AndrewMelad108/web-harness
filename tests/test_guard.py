@@ -508,7 +508,15 @@ class PolicyTests(TempHomeTestCase):
                 "dependencies": {dependency: "1"},
             }
             (folder / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-        self.assertEqual(self.verdict("npm test -w web"), Verdict.ALLOW)
+        for command, expected in {
+            "npm test": Verdict.ALLOW,
+            "npm test -w web": Verdict.ALLOW,
+            "pnpm --filter ./apps/web test": Verdict.ALLOW,
+            "npm test -w mobile": Verdict.DENY,
+            "npm test --workspace=apps/mobile": Verdict.DENY,
+            "yarn workspace mobile test": Verdict.DENY,
+        }.items():
+            self.assertEqual(self.verdict(command), expected, command)
         (self.root / "apps" / "web" / "package.json").unlink()
         self.assertEqual(self.verdict("npm test"), Verdict.DENY)
 

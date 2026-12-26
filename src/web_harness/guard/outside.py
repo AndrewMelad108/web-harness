@@ -332,8 +332,15 @@ def script_name(program: str, args: list[str]) -> str:
     return ""
 
 
-def scripts_named(root: Path, name: str) -> list[list[str]]:
-    """What the script runs, for every package of the project that has it."""
+def packages_named(args: list[str]) -> set[str]:
+    """The packages a package manager command names: -w web, --filter web, workspace web."""
+    found, words = options(args, "wF", ("--workspace", "--filter"))
+    named = {v for name, v in found if name in ("-w", "-F", "--workspace", "--filter")}
+    return named | set(words[1:2] if words[:1] == ["workspace"] else [])
+
+
+def scripts_named(root: Path, name: str) -> list[tuple[set[str], list[str]]]:
+    """(the package's names, what the script runs) for every package that has the script."""
     from ..platforms.js import project as js_project
 
     project = js_project.load(root)
@@ -343,5 +350,6 @@ def scripts_named(root: Path, name: str) -> list[list[str]]:
     for package in project.packages:
         if name in package.scripts:
             hooked = (f"pre{name}", name, f"post{name}")
-            found.append([package.scripts[h] for h in hooked if h in package.scripts])
+            names = {package.name, package.rel, f"./{package.rel}"}
+            found.append((names, [package.scripts[h] for h in hooked if h in package.scripts]))
     return found

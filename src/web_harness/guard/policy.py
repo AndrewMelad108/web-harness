@@ -652,16 +652,19 @@ class Policy:
             if packages and outside.RISKY_SCRIPT.search(name):
                 why = f"The `{name}` script can deploy, publish or change data."
                 return _ask(why, "command", raw)
+            chosen = outside.packages_named(rest)
+            named = [names for names, _ in packages if names & chosen]
             stopped = []
-            for bodies in packages:
+            for names, bodies in packages:
                 segments = [segment for body in bodies for segment in parse(body).segments]
                 judged = [self._web_command(s.program, s.args, raw, depth + 1) for s in segments]
                 found = [decision for decision in judged if decision is not None]
                 if asked := next((d for d in found if d.verdict == Verdict.ASK), None):
                     return asked
-                stopped += found[:1]
+                if not named or names in named:
+                    stopped += found[:1]
             # A phone app's `jest --watchAll` does not stop the web app's tests.
-            if packages and len(stopped) == len(packages):
+            if packages and len(stopped) == len(named or packages):
                 endless.append(stopped[0])
         return endless[0] if endless else None
 
