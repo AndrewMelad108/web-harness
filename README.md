@@ -137,9 +137,10 @@ RTL, architecture layers) read every platform's files.
 ## Quickstart
 
 > Requires Python 3.11+, git, and at least one of: Claude Code, Codex CLI, Antigravity CLI.
-> For browser tests: Chrome, Edge or Chromium. Not on PyPI: install from this folder.
+> For browser tests: Chrome, Edge or Chromium. Not on PyPI: install from a clone.
 
 ```bash
+git clone https://github.com/AndrewMelad108/web-harness.git
 pipx install ./web-harness
 # or: uv tool install ./web-harness
 
