@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .commands import options
+
 MANAGERS = frozenset({"npm", "yarn", "pnpm", "bun"})
 # Programs that npx may run without asking: the project's own checkers and builders.
 SAFE_NPX = frozenset(
@@ -18,8 +20,13 @@ SAFE_NPX = frozenset(
         "biome", "@biomejs/biome", "stylelint", "astro", "next", "nuxt", "nuxi", "vite", "ng",
         "react-router", "playwright", "cypress", "prisma", "drizzle-kit", "turbo", "nx", "nest",
         "storybook", "tsup", "rollup", "webpack", "esbuild", "knip", "depcheck", "madge",
-        "publint", "size-limit", "tsx", "ts-node", "graphql-codegen",
+        "publint", "size-limit", "tsx", "ts-node", "graphql-codegen", "typescript",
     }
+)  # fmt: skip
+# The same for uvx, `pipx run` and `uv run --with`.
+SAFE_UVX = frozenset(
+    {"ruff", "black", "isort", "flake8", "mypy", "pyright", "basedpyright", "ty", "pytest",
+     "djlint", "bandit", "pre-commit"}
 )  # fmt: skip
 CLOUD = frozenset(
     {
@@ -104,6 +111,17 @@ ALWAYS_SERVE = frozenset(
 )  # fmt: skip
 _PYTHON = re.compile(r"^(?:python(?:\d(?:\.\d+)?)?|py)$")
 _VALUE_FLAGS = {"--prefix", "-c", "--cwd", "--filter", "-f", "-w", "--workspace", "--dir", "-p"}
+_UV_VALUES = {
+    "--with", "--with-editable", "--with-requirements", "--python", "--extra", "--group",
+    "--only-group", "--no-group", "--package", "--project", "--directory", "--env-file", "--index",
+    "--index-url", "--default-index", "--extra-index-url", "--from", "--spec", "--pip-args",
+}  # fmt: skip
+# A package from the registry, with or without a version. Anything else (github:me/x, a
+# URL, a folder) can hold any code, whatever its last word is.
+_REGISTRY = re.compile(
+    r"^((?:@[\w.-]+/)?[\w.-]+)(?:\[[\w,-]*\])?(?:(?:@|[=~<>!]=?)[\w.^~<>=*+-]*)?$"
+)
+_OUR_MODULE = re.compile(r"(?:^|/)web_harness(?:/(?:__main__\.py)?)?$")
 
 
 def _plain(args: list[str]) -> list[str]:
@@ -121,36 +139,114 @@ def _starts(args: list[str], phrases: set[str]) -> str | None:
     return None
 
 
-def unwrap(program: str, args: list[str]) -> tuple[str, list[str], bool]:
-    """The program that really runs, its arguments, and whether npx may download it."""
-    downloads = False
-    for _ in range(4):
+def _package(spec: str) -> str:
+    """The package's name, or the whole text when it does not come from the registry."""
+    match = _REGISTRY.match(spec)
+    return match[1].lower() if match else spec
+
+
+def _npx(rest: list[str]) -> tuple[list[str], list[str]]:
+    """What npx runs, and the packages it may download."""
+    packages = []
+    while rest and rest[0].startswith("-"):
+        flag, equals, value = rest.pop(0).partition("=")
+        if flag == "--":
+            break
+        if flag in ("-p", "--package", "-c", "--call"):
+            value = value if equals else (rest.pop(0) if rest else "")
+            packages.append(value)  # what -c runs is a command line: never a known package
+        elif flag.lower() in _VALUE_FLAGS and not equals and rest:
+            rest.pop(0)
+    return rest, packages or rest[:1]
+
+
+def _python_tool(rest: list[str]) -> tuple[list[str], list[str]]:
+    """The same for `uv run`, uvx and `pipx run`; the packages are only the named ones."""
+    packages = []
+    module = False
+    while rest and rest[0].startswith("-"):
+        flag, equals, value = rest.pop(0).partition("=")
+        if flag == "--":
+            break
+        if flag in ("-m", "--module"):
+            module = True
+        elif flag in _UV_VALUES or flag in ("-p", "-w"):
+            value = value if equals else (rest.pop(0) if rest else "")
+            if flag in ("--with", "-w", "--with-editable", "--from", "--spec"):
+                packages += value.split(",")
+    return (["python", "-m", *rest] if module else rest), packages
+
+
+def _python(rest: list[str]) -> list[str] | None:
+    """The module or the known script that Python runs."""
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if flag.startswith("--"):
+            continue
+        for index, letter in enumerate(flag[1:], 2):
+            if letter == "c":
+                return None
+            if letter == "m":
+                return [flag[index:], *rest] if flag[index:] else rest
+            if letter in "WXQ":
+                if index == len(flag) and rest:
+                    rest.pop(0)
+                break
+    script = rest[0].replace("\\", "/") if rest else ""
+    if script.endswith("manage.py"):
+        return ["manage.py", *rest[1:]]
+    return ["web_harness", *rest[1:]] if _OUR_MODULE.search(script) else None
+
+
+def manager_words(args: list[str]) -> list[str]:
+    """A package manager's arguments without the options before its command."""
+    rest = list(args)
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if flag.lower() in _VALUE_FLAGS and rest:
+            rest.pop(0)
+    if rest[:1] == ["workspace"] and len(rest) > 2:  # yarn workspace web build
+        rest = rest[2:]
+    return rest
+
+
+def unwrap(program: str, args: list[str]) -> tuple[str, list[str], str]:
+    """The program that really runs, its arguments, and the package that may be downloaded
+    for it, when it is not one of the known ones."""
+    unknown = ""
+    for _ in range(5):
         inner: list[str] | None = None
         rest = list(args)
+        packages: list[str] = []
+        safe = SAFE_NPX
+        words = manager_words(rest) if program in MANAGERS else rest
         if program in ("npx", "bunx", "pnpx"):
-            while rest and rest[0] in ("-y", "--yes", "--no", "--no-install", "--bun", "--"):
-                rest.pop(0)
-            inner, downloads = rest, True
-        elif program in MANAGERS and rest and rest[0] in ("exec", "dlx", "x"):
-            downloads = downloads or rest[0] != "exec" or program == "npm"
-            inner = [a for a in rest[1:2] if a != "--"] + rest[2:]
-        elif program in ("uv", "poetry", "pipenv", "pdm", "hatch") and rest[:1] == ["run"]:
+            inner, packages = _npx(rest)
+        elif program in MANAGERS and words and words[0] in ("exec", "dlx", "x"):
+            inner, packages = _npx(words[1:])
+            if words[0] == "exec" and program != "npm":  # only what is installed
+                packages = []
+        elif program == "uvx" or program in ("uv", "pipx") and "run" in words[:2]:
+            safe = SAFE_UVX
+            named = program != "uv" or words[0] == "tool"  # the program itself is a package
+            start = 0 if program == "uvx" else words.index("run") + 1
+            inner, packages = _python_tool(words[start:])
+            packages = packages or (inner[:1] if named else [])
+        elif program in ("poetry", "pipenv", "pdm", "hatch") and rest[:1] == ["run"]:
             inner = rest[1:]
         elif _PYTHON.match(program):
-            if rest[:1] == ["-m"]:
-                inner = rest[1:]
-            elif rest and rest[0].replace("\\", "/").endswith("manage.py"):
-                inner = ["manage.py", *rest[1:]]
+            inner = _python(rest)
         elif program in ("cross-env", "cross-env-shell", "dotenv", "dotenvx", "env-cmd"):
             while rest and (rest[0].startswith("-") or "=" in rest[0] or rest[0] == "run"):
                 rest.pop(0)
             inner = rest
+        unknown = unknown or next((p for p in packages if _package(p) not in safe), "")
         if not inner:
             break
         name = inner[0].replace("\\", "/")
         name = name if name.startswith("@") else name.rsplit("/", 1)[-1]
         program, args = re.sub(r"(?<=.)@[^/]*$", "", name).lower(), inner[1:]
-    return program, args, downloads
+    return program, args, unknown
 
 
 def reason(program: str, args: list[str]) -> str | None:
@@ -199,8 +295,9 @@ def _docker(program: str, words: list[str], lowered: list[str]) -> str | None:
         words = words[1:] if words[:1] == ["compose"] else words
         if "down" in words and {"-v", "--volumes"} & set(lowered):
             return "Removing volumes deletes the databases in them."
-        if words[:1] and words[0] in ("push", "exec", "run", "rm"):
-            return f"`docker compose {words[0]}` changes or runs things inside containers."
+        # `docker compose -f dev.yml exec db`: the file's name comes first.
+        if hit := next((w for w in words[:3] if w in ("push", "exec", "run", "rm")), None):
+            return f"`docker compose {hit}` changes or runs things inside containers."
         return None
     risky = {"push", "login", "logout", "rm", "rmi", "prune", "exec", "run", "kill"}
     if hit := next((w for w in words[:2] if w in risky), None):
@@ -223,34 +320,28 @@ def never_ends(program: str, args: list[str]) -> bool:
 
 def script_name(program: str, args: list[str]) -> str:
     """The package.json script a package manager command runs, or ""."""
-    rest = list(args)
-    while rest and rest[0].startswith("-"):
-        flag = rest.pop(0)
-        if flag.lower() in _VALUE_FLAGS and rest:
-            rest.pop(0)
+    rest = manager_words(args)
     if not rest:
         return ""
-    if rest[0] in ("workspace",) and len(rest) > 2:  # yarn workspace web build
-        rest = rest[2:]
-    if rest[0] in ("run", "run-script"):
-        following = [a for a in rest[1:] if not a.startswith("-")]
-        return following[0] if following else ""
-    if rest[0] in ("test", "start", "stop", "restart") or program in ("yarn", "pnpm", "bun"):
+    if rest[0] in ("run", "run-script", "rum", "urn"):
+        return next(iter(options(rest[1:], "w", ("--workspace", "--filter"))[1]), "")
+    if rest[0] in ("test", "t", "tst"):
+        return "test"
+    if rest[0] in ("start", "stop", "restart") or program in ("yarn", "pnpm", "bun"):
         return rest[0]
     return ""
 
 
-def scripts_named(root: Path, name: str) -> list[str]:
-    """What the script runs, in every package of the project that has it."""
+def scripts_named(root: Path, name: str) -> list[list[str]]:
+    """What the script runs, for every package of the project that has it."""
     from ..platforms.js import project as js_project
 
     project = js_project.load(root)
     if project is None:
         return []
-    found: list[str] = []
+    found = []
     for package in project.packages:
-        for hooked in (f"pre{name}", name, f"post{name}"):
-            body = package.scripts.get(hooked)
-            if body and body not in found:
-                found.append(body)
+        if name in package.scripts:
+            hooked = (f"pre{name}", name, f"post{name}")
+            found.append([package.scripts[h] for h in hooked if h in package.scripts])
     return found

@@ -46,15 +46,24 @@ FIND = """(() => {
     && e.type === 'submit')) && (form ? e.form === form : true));
   const submit = buttons.find(e => form && e.type === 'submit') || buttons.find(e =>
     /log ?in|sign ?in|continue|next|submit|دخول|متابعة|التالي/i.test(e.innerText || e.value || ''));
-  window.__wh = {user, password, submit};
+  // Every password field seen: a "show password" button makes it a text field.
+  const typed = new Set([...((window.__wh || {}).typed || []), ...passwords]);
+  window.__wh = {user, password, submit, typed};
   return {user: !!user, password: !!password, many: passwords.length, submit: !!submit};
 })()"""
 READY = """(() => { const e = window.__wh.%s; e.focus(); e.select();
   return document.activeElement === e || !!e.getRootNode().host; })()"""
 VALUE = "window.__wh.%s.value.length"
-CLEAR = """(() => { for (const e of document.querySelectorAll('input[type=password]')) {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
-  e.dispatchEvent(new Event('input', {bubbles: true})); } return true; })()"""
+CLEAR = """(() => {
+  const typed = new Set((window.__wh || {}).typed || []);
+  const walk = root => { for (const e of root.querySelectorAll('*')) {
+    if (e.tagName === 'INPUT' && e.type === 'password') typed.add(e);
+    if (e.shadowRoot) walk(e.shadowRoot); } };
+  walk(document);
+  for (const e of typed) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
+    e.dispatchEvent(new Event('input', {bubbles: true})); }
+  return true; })()"""
 SUBMIT_AT = """(() => { const e = window.__wh.submit; if (!e) return null;
   e.scrollIntoView({block: 'center'}); const r = e.getBoundingClientRect();
   return [r.x + r.width / 2, r.y + r.height / 2]; })()"""

@@ -756,6 +756,7 @@ def _add_connection_flow(
         url = p.text("MCP server URL", default_url).strip()
         about = p.text("Short description / email label (optional, Enter to skip)", "").strip()
         conn = connections.Connection(name, "http", url=url, about=about)
+        raw_secrets = connections.secret_fields(conn)
     else:
         suggested = f"{family}-work" if family else ""
         name = p.text("Connection name (letters, digits, - or _)", suggested).strip()
@@ -814,19 +815,19 @@ def _add_connection_flow(
                 **connections.secret_fields(conn),
                 **{f: dict(conn.fields())[f] for f in forced if dict(conn.fields()).get(f)},
             }
-        if raw_secrets:
-            if not credstore.backend():
-                p.say("Cannot save secrets: no credential store available on this machine.")
-                return
-            try:
-                conn = connections.save_secrets(connections.Found(conn, ["you"], raw_secrets))
-            except credstore.StoreError as exc:
-                p.say(f"Not saved: {exc}")
-                return
 
     if name in have or catalog.find(name) is not None:
         p.say(f"Not saved: {name} already exists.")
         return
+    if raw_secrets:
+        if not credstore.backend():
+            p.say("Cannot save secrets: no credential store available on this machine.")
+            return
+        try:
+            conn = connections.save_secrets(connections.Found(conn, ["you"], raw_secrets))
+        except credstore.StoreError as exc:
+            p.say(f"Not saved: {exc}")
+            return
     problems = connections.problems({"connections": {name: conn.to_cfg()}})
     if problems:
         p.say("Not saved: " + "; ".join(problems))

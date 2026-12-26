@@ -63,11 +63,12 @@ class SuiteRun:
 
 
 def package(root: Path, app: str = "") -> js_project.JsPackage | None:
-    """The package with browser tests: the app's own, else the first one that has them."""
+    """The package with browser tests: the app's own, else the first one that has them (a
+    phone app's only when no other has)."""
     project = js_project.load(root)
     if project is None:
         return None
-    found = [p for p in project.packages if p.e2e]
+    found = sorted((p for p in project.packages if p.e2e), key=lambda p: p.native)
     return next((p for p in found if app and app in (p.rel, p.name)), found[0] if found else None)
 
 

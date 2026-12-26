@@ -17,14 +17,33 @@ and the project uses [Semantic Versioning](https://semver.org/).
   notices go back to the Implementer once, then to QA and the report. `web-harness check
   --mutation` does it on your own changes. Settings: `checks.mutation` and
   `checks.mutation_minutes`. See [Test strength](docs/test-strength.md).
+- React Native and Expo apps get the type, lint, formatting and test checks. They are not
+  built or opened on a phone.
+- The checks say when changed code is in a language they do not cover (Go, Java, PHP...).
+- A `.js` file in a project with no linter must at least parse.
+- A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
 - The guard acts only in projects you set up, and for the agents web-harness starts. It used
   to act in every session on the computer, and left a `.web-harness` folder behind.
+- `web-harness` options must be written in full: `--comm` is no longer read as `--commit`.
 - The guard answers without loading the rest of the command line, so each tool call waits
   less for it.
 
 ### Fixed
+- The guard reads a command as the shell does, so a command inside quotes, `eval`, `timeout`,
+  `if`, `find -exec`, a variable or a here document is judged like any other. It also sees
+  `echo x>file`, `sed -Ei`, `cat .en*`, `$HOME`, `cd`, `gh api -XDELETE`, `git -c alias.x=...`,
+  `curl --json`, `npx github:someone/prettier`, `uvx` and `python -mweb_harness`. It asks when
+  it cannot tell what a command runs, and refuses when it fails itself.
+- `web-harness connect` keeps a secret in a service's address in the credential store. It used
+  to write it to the settings file.
+- After a login in a browser test, the password is also taken out of fields in shadow roots
+  and of fields that a "show password" button turned into text.
+- When only some packages of a project are installed, the others are still checked.
+- An Angular change that breaks its own template is no longer taken for an old error.
+- Stripe keys in code are found. Angular templates are type checked when only the template
+  changed, and `bypassSecurityTrust…` is reported next to a `DomSanitizer` too.
 - A change to a Django view alone runs the tests in its app. A view is reached through its
   URL, so no import led to them and no test ran.
 - When tests run out of time, their workers are stopped too.

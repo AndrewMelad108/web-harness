@@ -8,7 +8,7 @@ import os
 import shutil
 from pathlib import Path
 from typing import Any
-from unittest import mock
+from unittest import mock, skipUnless
 
 from web_harness import proc
 from web_harness.core import flow, snapshot
@@ -16,6 +16,7 @@ from web_harness.core.tasks import Size
 from web_harness.detectors.base import build_context
 from web_harness.doctor import project_checks
 from web_harness.platforms import detect
+from web_harness.platforms.browser import app, e2e
 from web_harness.platforms.common import Paths
 from web_harness.platforms.js import build, checks
 from web_harness.platforms.js import doctor as js_doctor
@@ -236,14 +237,15 @@ class ProjectTests(ShopCase):
             assert project is not None
             self.assertEqual(project.manager, manager)
 
-    def test_a_workspace_leaves_mobile_apps_alone(self) -> None:
+    def test_a_workspace_leaves_capacitor_apps_alone(self) -> None:
         write(
             self.root,
             {
                 "package.json": '{"private": true, "workspaces": ["apps/*", "packages/*"]}',
                 "apps/web/package.json": '{"name": "web", "dependencies": '
                 '{"next": "16", "@shop/ui": "workspace:*"}}',
-                "apps/phone/package.json": '{"name": "phone", "dependencies": {"expo": "54"}}',
+                "apps/phone/package.json": '{"name": "phone", "dependencies": '
+                '{"@capacitor/core": "8"}}',
                 "packages/ui/package.json": '{"name": "@shop/ui"}',
             },
         )
@@ -256,6 +258,152 @@ class ProjectTests(ShopCase):
         found = project.package_for("apps/web/app/page.tsx")
         self.assertEqual(found.rel if found else None, "apps/web")
         self.assertEqual(detect.detect(self.root).platforms, ["next"])
+
+    def test_a_react_native_app_is_checked_but_not_opened_or_built(self) -> None:
+        write(
+            self.root,
+            {
+                "package.json": '{"dependencies": {"expo": "58", "react-native": "0.88"}, '
+                '"devDependencies": {"typescript": "6", "jest": "30"}, '
+                '"scripts": {"start": "expo start", "build": "eas build", "test": "jest"}, '
+                '"jest": {"preset": "jest-expo"}}',
+                "tsconfig.json": "{}",
+                "src/cart.ts": "export const total = 1;",
+            },
+        )
+        project = js_project.load(self.root)
+        assert project is not None
+        [item] = checks.plan_checks(project, [("src/cart.ts", "M")]).packages
+        self.assertTrue(item.typecheck)
+        self.assertEqual((item.tests, item.build), (["src/cart.ts"], ""))
+        self.assertEqual(app.candidates(self.root), [])
+        found = detect.detect(self.root)
+        self.assertEqual(found.platforms, [])
+        self.assertIn("a phone app (Expo)", found.notes[0])
+
+    def test_an_angular_template_is_type_checked(self) -> None:
+        root = self.tmp / "alone"
+        write(
+            root,
+            {
+                "package.json": '{"dependencies": {"@angular/core": "22"}, '
+                '"devDependencies": {"typescript": "6", "@angular/compiler-cli": "22"}}',
+                "tsconfig.json": "{}",
+                "src/app/app.ts": "export class App {}",
+                "src/app/app.html": "<p></p>",
+                "src/index.html": "<p></p>",
+            },
+        )
+        project = js_project.load(root)
+        assert project is not None
+        plan = checks.plan_checks(project, [("src/app/app.html", "M")])
+        self.assertTrue(plan.packages[0].typecheck)
+        self.assertLessEqual({"src/app/app.html", "src/app/app.ts"}, plan.reached)
+        self.assertEqual(checks.plan_checks(project, [("src/index.html", "M")]).packages, [])
+
+    def test_code_in_another_language_is_named_as_not_checked(self) -> None:
+        self.assertIn("2 Go file(s)", detect.unchecked(["a.go", "b/c.go", "d.ts"]))
+        self.assertEqual(detect.unchecked(["d.ts", "e.py", "README.md"]), "")
+
+    def alone(self, files: dict[str, str]) -> js_project.JsProject:
+        """A project of its own, without the tools of the shop."""
+        root = self.tmp / "alone"
+        shutil.rmtree(root, ignore_errors=True)
+        write(root, files)
+        project = js_project.load(root)
+        assert project is not None
+        return project
+
+    @skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_script_no_linter_reads_must_at_least_parse(self) -> None:
+        unclosed = "export function a() {\n  return 1;\n\nexport function b() {}\n"
+        broken = {
+            "a.js": ("const = 1;\n", 1),
+            "module.js": ('import x from "./a.js";\nconst = 1;\n', 2),
+            "unclosed.js": (unclosed, 4),
+            "unclosed.mjs": (unclosed, 4),
+            "kind.cjs": ('import x from "./a.js";\n', 1),
+        }
+        fine = {
+            "b.js": 'import x from "./a.js";\nexport default await x;\n',
+            "c.js": 'const x = require("./a.js");\nif (x) return;\n',
+            "d.cjs": "module.exports = 1;\n",
+        }
+        unread = {
+            "tags.js": "export const App = () => <View></View>;\n",
+            "flow.js": "// @flow\nconst a: number = 1;\n",
+            "django.js": "const user = {{ user.id }};\n",
+        }
+        files = {**{name: text for name, (text, _) in broken.items()}, **fine, **unread}
+        for kind in ("", '"type": "module", '):
+            manifest = f'{{{kind}"dependencies": {{"react": "19"}}}}'
+            project = self.alone({"package.json": manifest, **files})
+            plan = checks.plan_checks(project, [(name, "A") for name in files])
+            problems, [note] = checks.syntax(plan.packages[0])
+            self.assertEqual(
+                {(p.file, p.line) for p in problems}, {(n, line) for n, (_, line) in broken.items()}
+            )
+            self.assertIn("3 file(s)", note)
+
+    def test_the_syntax_check_needs_no_packages(self) -> None:
+        project = self.alone({"package.json": '{"dependencies": {"x": "1"}}', "a.js": "let a;\n"})
+        [item] = checks.plan_checks(project, [("a.js", "M")]).packages
+        self.assertFalse(item.needs_packages)
+
+    def test_an_angular_template_and_its_script_go_together(self) -> None:
+        project = self.alone(
+            {
+                "package.json": '{"dependencies": {"@angular/core": "22"}, "scripts": '
+                '{"test": "jest"}, "devDependencies": {"@angular/compiler-cli": "22"}}',
+                "tsconfig.json": "{}",
+                "src/a.component.ts": "export class A {}",
+                "src/a.component.html": "<p></p>",
+            }
+        )
+        [item] = checks.plan_checks(project, [("src/a.component.html", "M")]).packages
+        self.assertEqual(item.tests, ["src/a.component.ts"], "no test imports a template")
+        plan = checks.plan_checks(project, [("src/a.component.ts", "M")])
+        self.assertIn("src/a.component.html", plan.reached)
+
+    def test_a_phone_app_next_to_a_web_app(self) -> None:
+        expo = (
+            '{"name": "phone", "dependencies": {"expo": "58"}, "scripts": {"build": "eas build"}}'
+        )
+        files = {
+            "mobile/package.json": expo,
+            "mobile/yarn.lock": "",
+            "mobile/playwright.config.ts": "",
+            "web/package.json": '{"name": "web", "dependencies": {"next": "16"}}',
+            "web/package-lock.json": "{}",
+            "web/playwright.config.ts": "",
+        }
+        project = self.alone(files)
+        self.assertEqual(project.manager, "npm")
+        owner = e2e.package(project.root)
+        self.assertEqual(owner.rel if owner else None, "web")
+        phone = project.by_name["phone"]
+        self.assertEqual(build.why(phone, [("mobile/a.ts", "M")], "always"), "")
+        for beside, expected in (
+            ({"site/index.html": ""}, ["web"]),
+            ({"api/package.json": '{"name": "api", "dependencies": {"zod": "4"}}'}, ["web"]),
+            ({"mobile/web/index.html": ""}, []),
+            ({"lib/package.json": '{"name": "lib"}', "mobile/package.json": expo.replace(
+                '"expo"', '"lib": "*", "expo"')}, []),
+            ({"package.json": '{"workspaces": ["mobile"]}'}, []),
+        ):  # fmt: skip
+            alone = self.alone({"mobile/package.json": expo, **beside})
+            self.assertEqual(detect.detect(alone.root).platforms, expected, beside)
+
+    def test_react_native_in_a_web_app_or_a_library(self) -> None:
+        web = '{"dependencies": {"react-dom": "19", "react-native": "1", "vite": "8"}}'
+        self.assertEqual(self.alone({"package.json": web}).packages[0].framework[0], "React")
+        peer = (
+            '{"peerDependencies": {"react-native": "*"}, '
+            '"peerDependenciesMeta": {"react-native": {"optional": true}}}'
+        )
+        self.assertFalse(self.alone({"package.json": peer}).packages[0].native)
+        phone = '{"dependencies": {"react-dom": "19", "react-native": "1"}}'
+        self.assertTrue(self.alone({"package.json": phone}).packages[0].native)
 
     def test_node_versions(self) -> None:
         self.assertTrue(js_project.satisfies("22.11.0", ">=18"))
@@ -308,6 +456,14 @@ class GraphTests(ShopCase):
             graph.reached({"src/Button.tsx"}), {"src/Button.tsx", "src/screen/index.tsx"}
         )
         self.assertEqual(graph.reached({"src/orphan.ts"}), {"src/orphan.ts"})
+
+    def test_an_import_means_every_platform_file(self) -> None:
+        write(self.root, {"src/Button.ios.tsx": "", "src/Only.android.tsx": ""})
+        write(self.root, {"src/user.ts": 'import "./Only";\n'})
+        graph = ImportGraph(self.project)
+        self.assertIn("src/screen/index.tsx", graph.reached({"src/Button.ios.tsx"}))
+        self.assertIn("src/screen/index.tsx", graph.reached({"src/Button.tsx"}))
+        self.assertIn("src/user.ts", graph.reached({"src/Only.android.tsx"}))
 
 
 class PlanTests(ShopCase):
@@ -398,6 +554,18 @@ class RunTests(ShopCase):
         outcome = checks.check(self.root, self.context(), cfg, timeout_s=60, wait_for_lock_s=5)
         assert outcome is not None
         return outcome
+
+    def test_missing_packages_stop_only_their_own_package(self) -> None:
+        phone = '{"name": "phone", "dependencies": {"expo": "58"}, "scripts": {"test": "jest"}}'
+        write(self.root, {"phone/package.json": phone, "phone/a.ts": "export const a = 1;\n"})
+        write(self.root, {"src/price.ts": "export const price = 2;\n"})
+        real = checks.node_modules
+        missing = lambda folder: None if folder.name == "phone" else real(folder)  # noqa: E731
+        with mock.patch.object(checks, "node_modules", side_effect=missing):
+            outcome = self.check()
+        self.assertIn("vitest.mjs", self.fake.tools(), "the web app is checked")
+        self.assertEqual(outcome.status, "ENVIRONMENT")
+        self.assertIn("not installed in phone", outcome.problems[0].message)
 
     def test_a_passing_run(self) -> None:
         write(self.root, {"src/price.ts": "export const price = 2;\n"})

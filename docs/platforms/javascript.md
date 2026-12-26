@@ -13,8 +13,10 @@ package is installed.
 - **Packages**: one `package.json`, or every package of an npm, pnpm, Yarn or Bun workspace.
   Each package has its own framework and tools.
 - **The package manager**, from the lock file or `packageManager`.
-- **Mobile packages** (React Native, Expo, Capacitor) are left alone; doctor says so. Use
-  [mobile-harness](https://github.com/Hamoda96/mobile-harness) for them.
+- **React Native and Expo apps** get the same type, lint, formatting and test checks. They
+  are not built or opened on a phone, whatever `web.build` says: use
+  [mobile-harness](https://github.com/Hamoda96/mobile-harness) for that.
+- **Capacitor and Ionic packages** are left alone; doctor says so.
 
 `web-harness detect` shows what was found and why. `web-harness check` runs the checks on
 your current changes.
@@ -26,6 +28,7 @@ For each package a change touches:
 | Check | Tool | What counts |
 |---|---|---|
 | Types | `tsc`, `vue-tsc`, `svelte-check`, `astro check` or Angular's `ngc` | an error in code the change **reaches**: the changed files and every file that imports them, directly or through others. An error elsewhere was there before: it is only mentioned |
+| Syntax | `node --check`, only when the project has no linter | a `.js` file that does not parse. Files with JSX, Flow or template tags are named as not checked |
 | Lint | ESLint or Biome, and Stylelint | a problem on a line the change **added**, and a file that no longer parses |
 | Formatting | Prettier or Biome | a new file must be formatted; an old file must stay formatted if it was |
 | Tests | Vitest `related`, Jest `--findRelatedTests`, `ng test`, or the package's own `test` script | a failing test |
@@ -72,9 +75,9 @@ They read the lines a change adds, for zero tokens:
   that neither checks the user nor its input, a whole page turned into a client component,
   SvelteKit's `$env/static/private` in browser code.
 - **Web security**: raw HTML (`dangerouslySetInnerHTML`, `v-html`, `{@html}`, `innerHTML`),
-  `eval`, SQL and shell commands built from values, login tokens in `localStorage`,
-  `postMessage` to any site, open redirects, CORS `*`, weak cookies and content policies,
-  TLS checks turned off.
+  Angular's `bypassSecurityTrust…`, `eval`, SQL and shell commands built from values, login
+  tokens in `localStorage` or React Native's `AsyncStorage`, `postMessage` to any site, open
+  redirects, CORS `*`, weak cookies and content policies, TLS checks turned off.
 - **Data**: a Prisma, Drizzle or TypeORM schema change without its migration, a migration
   that drops data, a changed key in `localStorage`.
 - **Release**: new packages, dependencies changed without the lock file, a new environment

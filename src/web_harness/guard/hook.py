@@ -284,12 +284,17 @@ def run_hook(cli: str, stdin_text: str, env: dict[str, str] | None = None) -> tu
         cfg = config.effective(config.load_global(), config.load_project(paths))
     except Exception:  # a broken config must not switch the guard off
         cfg = deep_merge(DEFAULT_GLOBAL, DEFAULT_PROJECT)
-    policy = Policy(root, cfg, role, env.get("WEB_HARNESS_TASK"))
+    folder = Path(str(event["cwd"])) if event.get("cwd") else None
+    policy = Policy(root, cfg, role, env.get("WEB_HARNESS_TASK"), folder)
     tool, _ = tool_call(event)
     if not tool:
         message = "web-harness guard could not find the tool in the call; blocked to be safe."
         return respond(cli, Decision(Verdict.DENY, message), message, role)
-    decision = decide(policy, extract_actions(event), event)
+    try:
+        decision = decide(policy, extract_actions(event), event)
+    except Exception as exc:  # after an error, the CLI would run the tool
+        message = f"web-harness guard could not judge this call ({exc}); blocked to be safe."
+        decision = Decision(Verdict.DENY, message)
     message = decision.reason
     log = DebugLog(paths.debug, enabled=bool(cfg.get("debug", {}).get("enabled", True)))
 

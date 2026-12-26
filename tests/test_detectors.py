@@ -283,6 +283,9 @@ class DetectorTests(DetectorTestCase):
             "<p dangerouslySetInnerHTML={{ __html: body }} />": "Raw HTML",
             "const r = eval(text);": "Text is run as code",
             "localStorage.setItem('token', t);": "login token",
+            "return this.sanitizer.bypassSecurityTrustHtml(text);": "Angular's cleaning",
+            "const trust = this.dom['bypassSecurityTrustUrl'](link);": "Angular's cleaning",
+            "await AsyncStorage.setItem('token', t);": "without encryption",
             "db.$queryRawUnsafe(`select ${id}`);": "SQL is built",
             "exec(`convert ${name}`);": "shell command",
             "const o = { rejectUnauthorized: false };": "TLS",
@@ -293,6 +296,7 @@ class DetectorTests(DetectorTestCase):
             self.assertIn(expected, self.messages("web-security"), line)
         for line in (
             "const html = { __html: DOMPurify.sanitize(body) };",
+            "return this.dom.bypassSecurityTrustHtml(DOMPurify.sanitize(body));",
             "// never use eval(text) here",
             "db.$queryRaw`select ${id}`;",
             "const k = process.env.STRIPE_SECRET;",

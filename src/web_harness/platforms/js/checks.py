@@ -93,6 +93,9 @@ TSC_GLOBAL = re.compile(r"^error (?P<code>TS\d+): (?P<msg>.*)$")
 GITHUB_LINE = re.compile(
     r"^::(?P<level>error|warning|notice) (?P<props>[^:]*(?::(?!:)[^:]*)*)::(?P<msg>.*)$"
 )
+# Node.js cannot read these files, though the project's own tools can.
+NOT_PLAIN = re.compile(r"@flow\b|\{%|<%|(?<!\$)\{\{")  # Flow, or a server's template
+TAGS = re.compile(r"</[A-Za-z>]|/>")  # JSX
 SNAPSHOT = re.compile(
     r"Snapshot `[^`\n]+` mismatched|Snapshot name: `[^`\n]+`|New snapshot was not written|"
     r"toMatch(?:Inline|File)?Snapshot"
@@ -109,6 +112,7 @@ ENVIRONMENT = re.compile(
 class PackagePlan:
     package: JsPackage
     typecheck: bool = False
+    syntax: list[str] = field(default_factory=list)  # changed .js files that no linter reads
     lint: list[str] = field(default_factory=list)  # changed scripts, from the project's root
     styles: list[str] = field(default_factory=list)  # changed style sheets
     format: list[str] = field(default_factory=list)
@@ -117,10 +121,18 @@ class PackagePlan:
     setup: bool = False  # package.json, a lock file or a tool's config changed
 
     @property
+    def needs_packages(self) -> bool:
+        """Whether a step runs the project's own tools: Node.js alone checks the syntax."""
+        steps = (self.typecheck, self.lint, self.styles, self.format, self.build)
+        return any(steps) or self.tests is not None
+
+    @property
     def tasks(self) -> list[str]:
         steps = []
         if self.typecheck:
             steps.append(f"{type_checker(self.package)[0]}: types")
+        if self.syntax:
+            steps.append(f"syntax: {len(self.syntax)} file(s)")
         lint = len(self.lint) + len(self.styles)
         if lint:
             steps.append(f"lint: {lint} file(s)")
@@ -171,6 +183,7 @@ def plan_checks(
     plan = JsPlan(lint_added="lint" in done)
     by_package: dict[str, PackagePlan] = {}
     mine: dict[str, list[tuple[str, str]]] = {}
+    changed_templates: set[str] = set()
     for path, status in changes:
         package = project.package_for(path)
         if package is not None and "node_modules/" not in path:
@@ -185,8 +198,12 @@ def plan_checks(
             name.startswith("tsconfig") and name.endswith(".json") for name in names
         )
         item = PackagePlan(package, setup=setup)
-        if "compile" in done and (code or setup) and type_checker(package)[0]:
+        templates = _templates(package, [path for path, _ in owned])
+        changed_templates.update(templates)
+        if "compile" in done and (code or templates or setup) and type_checker(package)[0]:
             item.typecheck = True
+        if "compile" in done and not (package.eslint or package.biome):
+            item.syntax = [p for p in live if p.endswith((".js", ".mjs", ".cjs"))][:MAX_FILES]
         if package.eslint or package.biome:
             item.lint = live[:MAX_FILES]
         if package.stylelint and "lint" in done:
@@ -201,7 +218,10 @@ def plan_checks(
             ][:MAX_FILES]
         if "impacted_tests" in done and package.test_runner:
             unit = [p for p in live if not _e2e_file(package, p)]
-            if (setup or len(unit) > MAX_SELECTED) and (code or setup):
+            # A test imports the component, never its template.
+            scripts = dict.fromkeys(map(_script_of, templates))
+            unit += [p for p in scripts if p not in unit and (package.root / p).is_file()]
+            if (setup or len(unit) > MAX_SELECTED) and (code or templates or setup):
                 item.tests = []
             elif unit:
                 item.tests = unit
@@ -224,10 +244,33 @@ def plan_checks(
     plan.packages = [by_package[p.rel] for p in project.packages if p.rel in by_package]
     if any(item.typecheck for item in plan.packages):
         graph = graph or ImportGraph(project)
-        plan.reached = graph.reached({p for p, _ in changes if is_code(p)})
+        sources = {p for p, _ in changes if is_code(p)} | set(map(_script_of, changed_templates))
+        plan.reached = graph.reached(sources) | changed_templates
+        plan.reached |= {  # a change in the script can break its template
+            template
+            for path in plan.reached
+            if path.endswith(".ts")
+            and (project.root / (template := path.removesuffix(".ts") + ".html")).is_file()
+        }
     if changes and any(p.endswith(FORMATTED) for p, _ in changes):
         plan.extra = [str(c) for c in web.get("extra_checks") or []]
     return plan
+
+
+def _templates(package: JsPackage, paths: list[str]) -> list[str]:
+    """Angular's templates: ngc checks them, and the tests render them."""
+    if "@angular/core" not in package.deps:
+        return []
+    return [
+        p
+        for p in paths
+        if p.endswith(".component.html")
+        or (p.endswith(".html") and (package.root / _script_of(p)).is_file())
+    ]
+
+
+def _script_of(template: str) -> str:
+    return template.removesuffix(".html") + ".ts"
 
 
 def _e2e_file(package: JsPackage, path: str) -> bool:
@@ -404,6 +447,46 @@ def typecheck(
             f"there before (first: {before[0]}). They need their own fix."
         )
     return problems, notes
+
+
+def _parse_error(path: Path, folder: Path) -> tuple[str, int | None] | None:
+    """Why Node.js cannot read the file, and the line. A copy says by its ending what the
+    file is: Node.js itself only guesses, and passes a broken module without reading it."""
+    text = path.read_bytes()
+    kinds = {".mjs": (".mjs",), ".cjs": (".cjs",)}.get(path.suffix, (".cjs", ".mjs"))
+    errors = {}
+    for kind in kinds:
+        copy = folder / f"copy{kind}"
+        copy.write_bytes(text)
+        argv = [node() or "node", "--check", str(copy)]
+        out = proc.run(argv, cwd=folder, env=CI_ENV, timeout=60)
+        error = re.search(r"^SyntaxError: (.+)$", out.stderr, re.M)
+        if out.ok or error is None:
+            return None
+        line = re.search(r"copy\.[cm]js:(\d+)$", out.stderr, re.M)
+        errors[kind] = (error[1], int(line[1]) if line else None)
+    module = re.search(rb"^\s*(?:import\b[^(]|export\b)", text, re.M)
+    return errors.get(".mjs" if module else ".cjs") or next(iter(errors.values()))
+
+
+def syntax(item: PackagePlan) -> tuple[list[Problem], list[str]]:
+    """Does Node.js read the file at all? For projects with no linter."""
+    problems, unread = [], []
+    with tempfile.TemporaryDirectory(prefix="wh-syntax-") as folder:
+        for path in item.syntax:
+            full = item.package.root / path
+            error = _parse_error(full, Path(folder)) if full.is_file() else None
+            if error is None:
+                continue
+            text = full.read_text(encoding="utf-8", errors="replace")
+            if NOT_PLAIN.search(text) or "token '<'" in error[0] and TAGS.search(text):
+                unread.append(path)
+            else:
+                problems.append(Problem("compile", error[0], path, error[1]))
+    if not unread:
+        return problems, []
+    note = f"{len(unread)} file(s) with JSX, Flow or template tags (first: {unread[0]})"
+    return problems, [f"{note} were not checked: the project has no linter that reads them."]
 
 
 # ---- lint --------------------------------------------------------------------------------
@@ -897,12 +980,24 @@ def run_checks(
             "Yarn Plug'n'Play has no node_modules folder, so the JavaScript checks did not run."
         )
         plan.packages = []
-    missing = [p for p in plan.packages if p.package.deps and not node_modules(p.package.dir)]
+    missing = [
+        p
+        for p in plan.packages
+        if p.needs_packages and p.package.deps and not node_modules(p.package.dir)
+    ]
+    absent: list[Problem] = []
     if missing:
         where = missing[0].package.rel
         command = INSTALL[project.manager]
         text = f"Packages are not installed{f' in {where}' if where else ''}: run `{command}`."
-        return result("ENVIRONMENT", [Problem("environment", text)])
+        absent = [Problem("environment", text)]
+        # The other packages are still checked, and the missing ones for their syntax.
+        kept = [
+            PackagePlan(p.package, syntax=p.syntax) if p in missing else p for p in plan.packages
+        ]
+        plan.packages = [p for p in kept if p.tasks]
+        if not plan.packages:
+            return result("ENVIRONMENT", absent)
     paths = Paths(project.root)
     added = added_lines(ctx)
     problems: list[Problem] = []
@@ -912,7 +1007,10 @@ def run_checks(
             problems += found
             notes += more
             if found and all(p.kind == "environment" for p in found):
-                return result("ENVIRONMENT", problems)
+                return result("ENVIRONMENT", problems + absent)
+        found, more = syntax(item)
+        problems += found
+        notes += more
         for found, more in (
             eslint(item, plan, added, paths) if item.lint else ([], []),
             biome_lint(item, plan, added, paths) if item.lint or item.styles else ([], []),
@@ -924,7 +1022,7 @@ def run_checks(
     if any(p.kind == "compile" for p in problems):
         if any(p.tests is not None or p.build for p in plan.packages):
             notes.append("Tests and builds did not run: fix the errors above first.")
-        return result("FAIL", problems)
+        return result("FAIL", problems + absent)
     timed_out = False
     output = ""
     for item in plan.packages:
@@ -945,7 +1043,7 @@ def run_checks(
         problems += run_extra(project.root, plan.extra, timeout_s)
     elif plan.extra or any(p.build for p in plan.packages):
         notes.append("The build and your own checks did not run: fix the problems above first.")
-    return result(overall(problems, timed_out), problems, output)
+    return result(overall(problems + absent, timed_out), problems + absent, output)
 
 
 def check(
@@ -963,6 +1061,8 @@ def check(
     plan = plan_checks(project, [(c.path, c.status) for c in ctx.changes], cfg)
     if not plan.tasks:
         return CheckResult("SKIPPED", plan, [], 0.0)
+    if node() is None and not (plan.extra or any(p.needs_packages for p in plan.packages)):
+        return CheckResult("SKIPPED", plan, [], 0.0, notes=[NO_NODE])
     if node() is None:
         return CheckResult("ENVIRONMENT", plan, [Problem("environment", NO_NODE)], 0.0)
     lock = global_state_dir() / "locks" / "build.lock"

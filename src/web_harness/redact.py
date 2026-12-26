@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+_STRIPE = re.compile(r"\b(?:[rs]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}")
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
@@ -22,6 +23,7 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}"), "[REDACTED:anthropic-key]"),
     (re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}"), "[REDACTED:api-key]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED:aws-key]"),
+    (_STRIPE, "[REDACTED:stripe-key]"),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"), "[REDACTED:google-key]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), "[REDACTED:slack-token]"),
     (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[REDACTED:gitlab-token]"),
@@ -107,6 +109,8 @@ def looks_like_secret(line: str) -> bool:
             found = match.group(0)
             if pattern is _AUTH_HEADER and not any(c.isdigit() for c in found):
                 continue  # "Basic implementation" is prose; real tokens contain digits
+            if pattern is _STRIPE and _PLACEHOLDER.search(found):
+                continue  # sk_test_xxxxxxxxxxxxxxxx in .env.example
             if pattern is _URL_PASSWORD and found.split(":")[-1].startswith(("$", "{", "%")):
                 continue  # https://${user}:${token}@host reads the values from elsewhere
             return True

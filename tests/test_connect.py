@@ -269,6 +269,20 @@ class ConnectTests(TempHomeTestCase):
         self.assertEqual(rc2, 0)
         self.assertIn("linear-personal", mcp.servers_in(self.root, "claude"))
 
+    def test_a_secret_in_a_service_address_goes_to_the_store(self) -> None:
+        store: dict[str, str] = {}
+        address = "https://mcp.linear.app/mcp?api_key=abc123def456ghi789"
+        answers = iter(["work", address, "", "n"])
+        said: list[str] = []
+        p = Prompter(ask=lambda _: next(answers), say=said.append)
+        with (
+            mock.patch.object(connect.credstore, "backend", return_value="keychain"),
+            mock.patch.object(connect.credstore, "put", side_effect=store.__setitem__),
+        ):
+            connect._add_connection_flow("linear", p, self.root)
+        self.assertEqual(store, {"linear-work/url": address})
+        self.assertNotIn("abc123def456", str(config.load_global()) + "".join(said))
+
     def test_guard_policy_for_connect_and_dynamic_service_shortcuts(self) -> None:
         cfg = config.effective(config.load_global(), config.load_project(self.paths))
         lead = Policy(self.root, cfg, role="lead")

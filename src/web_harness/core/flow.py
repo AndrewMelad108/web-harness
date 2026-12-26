@@ -32,7 +32,7 @@ from ..platforms.browser import app as browser_app
 from ..platforms.browser import e2e, stage
 from ..platforms.browser.cdp import CdpError
 from ..platforms.browser.smoke import smoke_launch
-from ..platforms.detect import detect
+from ..platforms.detect import detect, unchecked
 from ..platforms.js import checks as js_checks
 from ..platforms.python import access
 from ..platforms.python import checks as python_checks
@@ -915,6 +915,7 @@ def check_step(h: Harness) -> StepResult:
     problems += [f"[{f.detector}] {f.where()}: {f.message} {f.hint}".strip() for f in critical]
     problems += extra_problems
     h.save_json(task, "findings.json", [asdict(f) for f in findings])
+    not_checked = unchecked(c.path for c in ctx.changes if c.status != "D")
     task.add_receipt(
         "checks",
         tree,
@@ -922,7 +923,8 @@ def check_step(h: Harness) -> StepResult:
         builds={name: result.status for name, result in builds},
         problems=problems[:50],
         tasks=[step for _, result in builds for step in result.plan.tasks],
-        notes=[note for _, result in builds for note in result.notes],
+        notes=[note for _, result in builds for note in result.notes]
+        + ([not_checked] if not_checked else []),
         **extras,
     )
     h.store.save(task)
@@ -940,6 +942,8 @@ def check_step(h: Harness) -> StepResult:
         summary = builds[0][1].summary()
     else:
         summary = "No JavaScript or Python code changed, so there was nothing to build or test."
+    if not_checked:
+        summary += f"\n{not_checked}"
     for extra in extras.values():
         summary += f"\n{extra['message']}"
     message = f"Checks: {status}.\n{summary}"

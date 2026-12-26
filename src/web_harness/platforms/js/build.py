@@ -34,7 +34,7 @@ ROUTES = re.compile(
 )
 DEPLOYS = re.compile(
     r"\b(?:deploy|publish|release|migrate|push|vercel|netlify|wrangler|firebase|sst|"
-    r"docker|kubectl|aws|gcloud|gh-pages|rsync|scp|ssh)\b"
+    r"docker|kubectl|aws|gcloud|gh-pages|rsync|scp|ssh|eas)\b"
 )
 # (dependency, output folders, folders with the JavaScript that browsers download)
 OUTPUTS = (
@@ -77,8 +77,8 @@ class Built:
 
 def why(package: JsPackage, changes: list[tuple[str, str]], mode: str) -> str:
     """Why the production build should run for this change, "" when it should not."""
-    if mode == "never" or not changes or not package.scripts.get("build"):
-        return ""
+    if mode == "never" or not changes or not package.scripts.get("build") or package.native:
+        return ""  # a phone app's build script often starts a build in the cloud
     if mode == "always":
         return "web.build is always"
     if not package.framework[1] and "vite" not in package.deps:

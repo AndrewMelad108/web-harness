@@ -27,6 +27,7 @@ folder with `cd`.
 | `prisma migrate deploy`, `manage.py migrate`, `alembic upgrade`, `psql`, `redis-cli` | ask |
 | `next dev`, `manage.py runserver`, `vitest --watch` (a server that never ends) | deny: the harness starts the app itself |
 | A new dependency (`npm install x`, `pip install x`) | ask |
+| A command that cannot be known before it runs (`$TOOL x`, `echo ... \| bash`, `rm -rf $DIR`) | ask |
 | `playwright test --headed`, `cypress open`, an MCP tool that opens a page | ask |
 | Any action in your own browser (Claude in Chrome, the desktop app's browser): open, click, type, run a script | ask |
 | A click or a screenshot by the tester agent in a browser test you asked for | allow |

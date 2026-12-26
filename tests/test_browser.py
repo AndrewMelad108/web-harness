@@ -313,6 +313,19 @@ class RealBrowserTests(TempHomeTestCase):
             page = client.attach(client.pages()[0]["targetId"])
             field = "document.querySelector('input[type=password]').value"
             self.assertEqual(page.evaluate(field), "", "no password is left in the page")
+            # A "show password" button, and a field inside a web component.
+            page.evaluate(login.FIND)
+            page.evaluate(
+                "(() => { const shown = document.querySelector('input[type=password]');"
+                " shown.type = 'text'; shown.value = 'left'; window.shown = shown;"
+                " const host = document.body.appendChild(document.createElement('div'));"
+                " host.attachShadow({mode: 'open'}).innerHTML = '<input type=password value=left>';"
+                " window.host = host; })()"
+            )
+            page.evaluate(login.CLEAR)
+            left = "shown.value + host.shadowRoot.querySelector('input').value"
+            self.assertEqual(page.evaluate(left), "")
+            page.evaluate("shown.type = 'password'; host.remove()")
             ok, text = login.log_in(self.root, session, "qa@test.dev", "right-one")
             self.assertTrue(ok, text)
             self.assertNotIn("right-one", text)

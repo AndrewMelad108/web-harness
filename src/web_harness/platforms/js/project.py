@@ -87,6 +87,8 @@ FRAMEWORKS = (
     ("@solidjs/start", "SolidStart", "web"),
     ("solid-js", "Solid", "web"),
     ("@nestjs/core", "NestJS", "node"),
+    ("expo", "Expo", ""),  # checked like a library: no browser opens it, no build runs
+    ("react-native", "React Native", ""),
     ("react-dom", "React", "react"),
     ("preact", "Preact", "react"),
     ("lit", "Lit", "web"),
@@ -99,8 +101,10 @@ FRAMEWORKS = (
     ("htmx.org", "htmx", "web"),
     ("vite", "Vite", "web"),
 )
+WEB_BUNDLERS = ("vite", "webpack", "react-scripts", "parcel", "@rspack/core", "@rsbuild/core")
+NATIVE = ("Expo", "React Native")  # the labels above of apps that run on a phone
 # Mobile frameworks: a different harness's job, so they are named and left alone.
-MOBILE = ("react-native", "expo", "@capacitor/core", "@ionic/core")
+MOBILE = ("@capacitor/core", "@ionic/core")
 
 # en, ar, en-US, pt_BR, zh-Hant-TW
 LOCALE = re.compile(r"^[a-z]{2}(?:[-_](?:[A-Za-z]{2}|[A-Z][a-z]{3}|\d{3}))*$")
@@ -194,9 +198,24 @@ class JsPackage:
     def framework(self) -> tuple[str, str]:
         """(label, platform) of the framework, ("", "") for a plain package."""
         for dependency, label, platform in FRAMEWORKS:
-            if dependency in self.deps:
+            if dependency in self.deps and (label != "React Native" or self._on_a_phone):
                 return label, platform
         return "", ""
+
+    @property
+    def native(self) -> bool:
+        return self.framework[0] in NATIVE
+
+    @property
+    def _on_a_phone(self) -> bool:
+        """Whether react-native means a phone app: not in a web app that uses its components
+        through react-native-web, and not when it is only an optional peer."""
+        if "react-dom" in self.deps and any(name in self.deps for name in WEB_BUNDLERS):
+            return False
+        meta = (self.package.get("peerDependenciesMeta") or {}).get("react-native") or {}
+        own = {**(self.package.get("dependencies") or {})}
+        own.update(self.package.get("devDependencies") or {})
+        return "react-native" in own or not meta.get("optional")
 
     @property
     def mobile(self) -> bool:
@@ -353,7 +372,8 @@ def load(root: Path) -> JsProject | None:
     if not packages:
         return None
     packages.sort(key=lambda p: (p.rel.count("/") + bool(p.rel), p.rel))
-    lock_dirs = [root, *(p.dir for p in packages if p.rel)]
+    # The web app's lock file counts before a phone app's.
+    lock_dirs = [root, *(p.dir for p in sorted(packages, key=lambda p: p.native) if p.rel)]
     manager = next(
         (name for folder in lock_dirs for lock, name in LOCKS if (folder / lock).is_file()), ""
     )

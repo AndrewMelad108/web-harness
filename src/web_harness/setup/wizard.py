@@ -922,10 +922,10 @@ def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
     detection = detect(root)
     for platform, evidence in detection.evidence.items():
         p.say(f"Found {platform}: {'; '.join(evidence)}")
-    for note in detection.skipped:
+    for note in detection.notes:
         p.say(note)
     platforms = detection.platforms
-    if not platforms:
+    if not platforms and not detection.notes:
         p.say(
             "No web platform found: no package.json with a web framework, no Python web app, "
             "no HTML."

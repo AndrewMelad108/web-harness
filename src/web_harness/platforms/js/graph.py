@@ -21,6 +21,8 @@ from .project import JsPackage, JsProject, read_json
 SCRIPTS = (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts")
 COMPONENTS = (".vue", ".svelte", ".astro")
 SUFFIXES = (*SCRIPTS, *COMPONENTS)
+PLATFORMS = ("ios", "android", "native", "web")  # React Native: Button.ios.tsx
+PLATFORM_FILE = re.compile(rf"\.(?:{'|'.join(PLATFORMS)})\.\w+$")
 IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\b(?:jest|vi)\.mock\(\s*)"""
     r"""['"]([^'"\n]+)['"]"""
@@ -77,6 +79,7 @@ class ImportGraph:
         if files is None:
             files = [p.relative_to(self.root).as_posix() for p in source_files(self.root, SUFFIXES)]
         self.files = set(files)
+        self._platforms = any(PLATFORM_FILE.search(path) for path in self.files)
         self._aliases = {package.rel: aliases(package) for package in project.packages}
         self.users: dict[str, set[str]] = {}
         for path in sorted(self.files):
@@ -91,7 +94,20 @@ class ImportGraph:
             return ""
 
     def _candidates(self, base: str) -> list[str]:
-        """The files an import of `base` may mean."""
+        """The files an import of `base` may mean: ./Button is also Button.ios.tsx."""
+        found = self._plain_candidates(base)
+        if self._platforms:
+            base = posixpath.normpath(base)
+            found += [
+                name
+                for target in (base, f"{base}/index")
+                for platform in PLATFORMS
+                for suffix in SUFFIXES
+                if (name := f"{target}.{platform}{suffix}") in self.files
+            ]
+        return found
+
+    def _plain_candidates(self, base: str) -> list[str]:
         base = posixpath.normpath(base)
         if base in self.files:
             return [base]

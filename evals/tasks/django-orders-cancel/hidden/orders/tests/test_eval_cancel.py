@@ -1,8 +1,7 @@
 import pytest
 from django.contrib.auth.models import User
-from rest_framework.test import APIClient
-
 from orders.models import Order
+from rest_framework.test import APIClient
 
 
 @pytest.fixture

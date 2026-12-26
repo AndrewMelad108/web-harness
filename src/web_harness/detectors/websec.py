@@ -27,16 +27,33 @@ class Rule:
 
 
 SANITIZED = re.compile(r"sanitize|DOMPurify|escape|JSON\.stringify", re.I)
+LOGIN_KEY = r"[^,]*(?:token|jwt|secret|password|session)"
 SQL = r"(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|DROP|ALTER)\s"
 RULES = (
     Rule(
         JS,
         re.compile(r"dangerouslySetInnerHTML|\bv-html=|\{@html\b|\.innerHTML\s*\+?=|insertAdjacentHTML\(|"
-                   r"document\.write\(|bypassSecurityTrust\w+|\bset:html="),
+                   r"document\.write\(|\bset:html="),
         WARNING,
         "Raw HTML goes into the page.",
         "Use text. If it must be HTML, clean it first with the project's sanitizer.",
         SANITIZED,
+    ),
+    Rule(  # apart from the rule above: "sanitizer" in the line is not a sanitizer's work
+        JS,
+        re.compile(r"\bbypassSecurityTrust(?:Html|Style|Script|Url|ResourceUrl)\b"),
+        WARNING,
+        "Angular's cleaning of this value is turned off.",
+        "Bind the value as it is: Angular cleans it. The address of a frame must come from a "
+        "fixed list.",
+        re.compile(r"DOMPurify"),
+    ),
+    Rule(
+        JS,
+        re.compile(rf"\bAsyncStorage\.setItem\(\s*{LOGIN_KEY}", re.I),
+        WARNING,
+        "A login token is saved on the phone without encryption.",
+        "Use expo-secure-store or react-native-keychain.",
     ),
     Rule(
         JS,
@@ -47,11 +64,7 @@ RULES = (
     ),
     Rule(
         JS,
-        re.compile(
-            r"\b(?:localStorage|sessionStorage)\.setItem\("
-            r"\s*[^,]*(?:token|jwt|secret|password|session)",
-            re.I,
-        ),
+        re.compile(rf"\b(?:localStorage|sessionStorage)\.setItem\(\s*{LOGIN_KEY}", re.I),
         WARNING,
         "A login token is saved where any script on the page can read it.",
         "Use an HttpOnly cookie that the server sets.",

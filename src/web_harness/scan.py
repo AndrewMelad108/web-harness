@@ -80,7 +80,7 @@ def scan(
     ]
     for platform, evidence in detection.evidence.items():
         lines.append(f"- {LABELS[platform]}: {'; '.join(evidence)}")
-    lines += [f"- Left alone: {item}" for item in detection.skipped]
+    lines += [f"- {item}" for item in detection.notes]
     lines += architecture_lines(reports, cfg)
     if (project := js_project.load(root)) is not None:
         lines += js_stack.describe(root, project, sources)

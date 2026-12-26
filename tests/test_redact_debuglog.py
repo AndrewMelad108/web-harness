@@ -52,6 +52,7 @@ class RedactTests(unittest.TestCase):
             "storePassword=hunter22",
             'const val API_KEY = "abc123def456"',
             f'val key = "{fake_google}"',
+            'const STRIPE = "sk_live_' + "4eC39HqLyjWDarjtT1zdp7dc" + '";',
             "Authorization: Bearer abc123def456ghi",
             "https://bob:s3cret@example.com/repo.git",
         ):
@@ -63,6 +64,7 @@ class RedactTests(unittest.TestCase):
             "// Basic implementation of the screen",
             'url = uri("https://${user}:${token}@maven.example.com")',
             'password = "changeme123"',
+            "STRIPE_SECRET_KEY=sk_test_" + "x" * 24,
         ):
             self.assertFalse(looks_like_secret(line), line)
 

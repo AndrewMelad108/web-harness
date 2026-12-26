@@ -296,8 +296,8 @@ def project_checks(start: Path | None = None) -> list[Line]:
             ", ".join(detection.platforms) or "none detected",
         )
     )
-    if detection.skipped:
-        lines.append(Line(None, "platforms", "; ".join(detection.skipped)))
+    if detection.notes:
+        lines.append(Line(None, "platforms", "; ".join(detection.notes)))
     cfg = config.effective(config.load_global(), config.load_project(paths))
     lines += [_line(c) for c in (*js_doctor.run(root, cfg), *python_doctor.run(root, cfg))]
     problems = config.validate(cfg)

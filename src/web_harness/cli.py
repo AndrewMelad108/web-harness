@@ -338,9 +338,11 @@ def cmd_detect(args: argparse.Namespace) -> int:
 
     root = find_project_root() or Path.cwd()
     result = detect(root)
+    for note in result.notes:
+        print(note)
     if not result.platforms:
         print("No web platform detected.")
-        return EXIT_FAIL
+        return EXIT_OK if result.notes else EXIT_FAIL
     for platform in result.platforms:
         print(f"{platform}: {'; '.join(result.evidence[platform])}")
     return EXIT_OK
@@ -1747,6 +1749,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     from .core import snapshot
     from .detectors import run_all
     from .detectors.base import build_context
+    from .platforms.detect import unchecked
     from .platforms.js import checks as js_checks
     from .platforms.python import checks as python_checks
 
@@ -1775,6 +1778,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             if result is not None:
                 lines.append(f"{name}: {result.summary()}")
                 ok = ok and result.status in ("PASS", "SKIPPED")
+    if note := unchecked(c.path for c in ctx.changes if c.status != "D"):
+        lines.append(note)
     findings = run_all(h.root, base, tree, cfg=h.cfg) + js_checks.translations_parity(ctx)
     from .core.report import findings_text
 
@@ -2021,8 +2026,15 @@ def cmd_ui(args: argparse.Namespace) -> int:
     return launch(args.port, serve=args.serve, browser=not args.no_browser)
 
 
+class _Parser(argparse.ArgumentParser):
+    """Options are written in full: the guard judges them by name, so --comm is no --commit."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **{**kwargs, "allow_abbrev": False})
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="web-harness",
         description="The safety and quality harness for AI coding agents on web apps.",
     )
