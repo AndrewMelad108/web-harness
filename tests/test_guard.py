@@ -441,21 +441,35 @@ class PolicyTests(TempHomeTestCase):
             "cat <<-EOF\n\ta\n\tEOF\ngit commit -m x",
             "echo ${X:-$(echo a > .web-harness/a)}",
             "echo ${X:-${Y:-$(git commit -m x)}}",
+            "'case' x in; git commit -m x",
+            "C=case; $C x in; git commit -m x",
+            "echo $(case x\nin x) git commit -m x;; esac)",
+            "$(date +git) commit -m x; git commit -m x",
         )
         allow = (
             "case $1 in a|b) echo a;; *) echo b;; esac",
             "echo case x in y | wc -l",
             "cat <<-EOF > a.md\n\tgit push\n\tEOF",
             "printf $'a\\tb\\n'",
-            "echo ${X:-a} ${Y%.ts}",
+            'echo ${X:-a} ${Y%.ts} ${Z:-"a b"}',
+            "case $1 in\n  a)\n    ls\n    ;;\n  *) echo b ;;\nesac",
         )
         self.check({Verdict.DENY: deny, Verdict.ALLOW: allow})
-        self.check({Verdict.ASK: ("$'g\\x69t\\x1' push", "cat <<$X\na\n$X")})
+        ask = (
+            "$'g\\x69t\\x1' push",
+            "cat <<$X\na\n$X",
+            "$(date +git) push",
+            "case x in a) ls",
+            "echo ${X:-'}'; ls; echo '}'}",
+            'echo ${X:-"("}; ls; echo ")}"',
+        )
+        self.check({Verdict.ASK: ask})
 
     def test_programs_that_are_given_a_command_as_text(self) -> None:
         deny = (
             "env git commit -m -S x",
             "env -iS 'git commit -m x'",
+            "env --uns A git commit -m x",
             "flock /tmp/l -c 'git commit -m x'",
             "watch 'git commit -m x'",
             "parallel 'git commit -m' ::: x",
@@ -473,6 +487,7 @@ class PolicyTests(TempHomeTestCase):
             "parallel < list.txt",
             "echo ls | script log",
             "env -C .web-harness touch a",
+            "env --c .web-harness touch a",
         )
         allow = (
             "ls | xargs -I{} cat {}",
@@ -507,6 +522,8 @@ class PolicyTests(TempHomeTestCase):
             "curl -O $URL",
             f"echo a > {temp}/$X",
             f"echo a > {temp}/$(cat a.txt)",
+            f"read RANDOM < a.txt; echo a > {temp}/$RANDOM",
+            f"echo a > {temp}/$EPOCHSECONDS",
             f"{far} echo a > config.toml",
         )
         allow = (

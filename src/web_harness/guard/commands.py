@@ -62,6 +62,7 @@ class Word(str):
     open = False  # part of it is only known when the command runs
     # Only while a command is read. A blank that splits the word is a NUL character.
     quoted = False  # it is a word even when it is empty
+    plain = False  # written as it is: only then `case` is a keyword
     choices: tuple[Word, ...] = ()  # every value it can have, when there are several
     source = ""  # the variable they come from
 
@@ -125,7 +126,12 @@ def _glued(parts: list[Word]) -> Word:
 
 def _is_start(words: list[Word]) -> bool:
     """Whether a command can start after these words."""
-    return all(word in _KEYWORDS for word in words)
+    return all(word.plain and word in _KEYWORDS for word in words)
+
+
+def _opens_case(words: list[Word]) -> bool:
+    """Whether the words are `case x`, where a command can start."""
+    return len(words) > 1 and words[-2] == "case" and words[-2].plain and _is_start(words[:-2])
 
 
 def _fields(word: Word) -> list[Word]:
@@ -254,6 +260,11 @@ def _program_name(word: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
+def _takes_value(option: str) -> bool:
+    """Whether the next word belongs to a wrapper's long option: --chdir, --ch."""
+    return len(option) > 2 and any(name.startswith(option) for name in _LONG_VALUES)
+
+
 def _env_script(args: list[Word]) -> tuple[Word, list[Word]] | None:
     """The text of env's own -S option and the words after it."""
     rest = list(args)
@@ -263,7 +274,7 @@ def _env_script(args: list[Word]) -> tuple[Word, list[Word]] | None:
             text = part(option, option.partition("=")[2])
             return (text, rest) if "=" in option else (rest[0], rest[1:]) if rest else None
         if option.startswith("--"):
-            rest = rest[option in _LONG_VALUES :]
+            rest = rest[_takes_value(option) :]
             continue
         for index, letter in enumerate(option[1:], 2):
             if letter == "S":
@@ -293,7 +304,7 @@ def _skip_options(rest: list[Word], short: str) -> list[Word]:
         if option == "--":
             break
         if option.startswith("--"):
-            if option in _LONG_VALUES and rest:
+            if _takes_value(option) and rest:
                 rest.pop(0)
             continue
         for index, letter in enumerate(option[1:], 2):
@@ -400,7 +411,7 @@ class _Reader:
             return _word(".")
         if re.fullmatch(r"mktemp(?: -[dqu]+)?", inner):
             return _word(tempfile.gettempdir().replace("\\", "/") + "/mktemp")
-        if re.fullmatch(r"date(?: -u)? (['\"]?)\+[%\w:-]+\1", inner):
+        if re.fullmatch(r"date(?: -u)? (['\"]?)\+(?:%[YmdHMSsNjFT]|[\d_:-])+\1", inner):
             return _word("0")
         return _word(UNKNOWN, open_=True)
 
@@ -416,20 +427,22 @@ class _Reader:
 
     def _braced(self) -> str:
         """What stands between ${ and its own }."""
-        start, braces_, brackets = self.at, 1, 0
-        while self.at < len(self.text):
+        start, open_, brackets = self.at, 1, 0
+        while self.at < len(self.text) and open_:
             char = self.text[self.at]
             self.at += 2 if char == "\\" else 1
             if char in "()":
                 brackets = max(0, brackets + (1 if char == "(" else -1))
             elif char == "}" and not brackets:
-                braces_ -= 1
-                if not braces_:
-                    return self.text[start : self.at - 1]
+                open_ -= 1
             elif char == "$" and not brackets and self._next("{"):
-                braces_ += 1
-        self._doubt("a bracket is not closed")
-        return self.text[start:]
+                open_ += 1
+        body = self.text[start : self.at if open_ else self.at - 1]
+        marks = [body.count(quote) for quote in "'\"`"]
+        # A } or a bracket inside quotes does not count for the shell.
+        if open_ or any(n % 2 for n in marks) or any(marks) and re.search(r"[()\\]", body):
+            self._doubt("where a ${...} ends is not clear")
+        return body
 
     def _dollar(self) -> Word:
         """After a $ sign."""
@@ -467,7 +480,7 @@ class _Reader:
     def _set(self, name: str, value: Word, append: bool = False) -> None:
         """Give a variable one more value it can have. The ones before stay: the command
         that sets it may not run (false && X=a)."""
-        unknown = _word("$" + name, open_=True)
+        unknown = _word(UNKNOWN, open_=True)
         before = self.shell.variables.get(name, ())
         values = _values(value)
         if append and self.shell.again:
@@ -510,15 +523,17 @@ class _Reader:
         out: list[Word] = []
         literal: list[str] = []  # the characters since the last piece
         glob = quoted_ = False
+        written = True  # nothing in it comes from a variable or a command
 
         def add(piece: Word | None = None) -> None:
-            nonlocal glob
+            nonlocal glob, written
             if literal:
                 out.append(_word("".join(literal), glob))
                 literal.clear()
                 glob = False
             if piece is not None:
                 out.append(piece)
+                written = False
 
         while self.at < len(self.text):
             char = self.text[self.at]
@@ -550,6 +565,7 @@ class _Reader:
         word = out[0] if len(out) == 1 else _glued(out) if out else _word("")
         for value in (word, *word.choices):
             value.quoted = quoted_
+        word.plain = written and not quoted_
         return word
 
     def _double(self, end: str = '"') -> Word:
@@ -627,6 +643,8 @@ class _Reader:
                 self.at = len(self.text) if found < 0 else found
             elif char == "\n":
                 self.at += 1
+                if _opens_case(words):  # `in` can be on the next line
+                    continue
                 finish()
                 piped = False
                 self._read_documents()
@@ -665,15 +683,16 @@ class _Reader:
                     continue
                 if follows == "(" and _ASSIGNMENT.fullmatch(word):  # A=(a b)
                     word = _word(word + UNKNOWN, open_=True)
-                if word == "esac" and cases and _is_start(words):
+                if word == "esac" and word.plain and cases and _is_start(words):
                     cases, pattern = cases - 1, False
-                words += self._expanded(word)
-                if word == "in" and words[-3:-2] == ["case"] and _is_start(words[:-3]):
+                if word == "in" and word.plain and _opens_case(words):
                     cases, pattern, words = cases + 1, True, []
+                    continue
+                words += self._expanded(word)
         finish()
         self._read_documents()
-        if end:
-            self._doubt("a bracket is not closed")
+        if end or cases:
+            self._doubt("a bracket or a case is not closed")
 
     def _expanded(self, word: Word) -> list[Word]:
         """{git,push} is two words."""
@@ -782,7 +801,7 @@ class _Reader:
             after = _skip_options(list(rest), _WRAPPERS[name])
             own = rest[: len(rest) - len(after)]
             if name == "env":
-                if any(re.match(r"-[iv0]*C|--chd", a) for a in own):
+                if any(re.match(r"-[iv0]*C|--c", a) for a in own):
                     self._doubt("env starts it in another folder")
                 if split := _env_script(rest):  # env -S "git push"
                     self._inside(" ".join([split[0], _code(split[1])]), rest, wrappers, assigned)
@@ -906,7 +925,7 @@ class _Reader:
         """The builtins that change variables."""
         unknown: list[str] = []
         if program in ("for", "select") and args:
-            for value in args[2:] or [_word("$" + args[0], open_=True)]:
+            for value in args[2:] or [_word(UNKNOWN, open_=True)]:
                 self._set(args[0], value)
             return
         if program in _SET_VARIABLES and lasting:
@@ -929,7 +948,7 @@ class _Reader:
             for name in options(args)[1]:
                 self._set(name, _word(""))
         for name in unknown:
-            self._set(name, _word("$" + name, open_=True))
+            self._set(name, _word(UNKNOWN, open_=True))
 
     def _find(self, args: list[Word]) -> None:
         if self.depth >= MAX_DEPTH:

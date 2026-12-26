@@ -162,7 +162,7 @@ SAVES = ("--output", "--output-document", "--output-file", "--append-output", "-
          "--cookie-jar", "--save-cookies", "--trace", "--trace-ascii", "--stderr")  # fmt: skip
 SAVES_INTO = ("--output-dir", "--directory-prefix")
 # Parts of a file's name that only the shell picks: they lead to no other folder.
-OWN_NUMBER = re.compile(r"\$(?:\$|(?:RANDOM|SECONDS|EPOCHSECONDS|PPID|UID|EUID)\b)")
+OWN_NUMBER = re.compile(r"\$(?:\$|(?:RANDOM|SECONDS|PPID|UID|EUID)\b)")
 GH_API_SAFE = frozenset(
     {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview",
      "-i", "--include", "--cache", "--hostname", "--paginate", "--slurp", "--silent", "--verbose"}
