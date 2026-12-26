@@ -213,11 +213,12 @@ def quoted(code: str) -> list[str]:
 
 
 def options(
-    args: list[str], values: str = "", long_values: Iterable[str] = ()
+    args: list[str], values: str = "", long_values: Iterable[str] = (), leading: bool = False
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """(option, value) pairs and the other words, for a program whose short options in
     `values` take a value: -XPOST, -X POST and -sXPOST are all ("-X", "POST"). A long
-    option always comes with the word after it, which is only its value if it takes one."""
+    option always comes with the word after it, which is only its value if it takes one.
+    With `leading`, the options end at the first other word."""
     found: list[tuple[str, str]] = []
     others: list[str] = []
     rest = list(args)
@@ -240,6 +241,8 @@ def options(
                 if not arg[index:] and rest:
                     rest.pop(0)
                 break
+        elif leading:
+            return found, [arg, *rest]
         else:
             others.append(arg)
     return found, others
@@ -958,15 +961,19 @@ class _Reader:
     def _recorded(self, args: list[Word], piped: bool) -> None:
         """script -c 'git push' log, or `script log git push` on a Mac."""
         found, others = options(args, "cEIOBTmo", ("--command",))
+        on_mac = options(args, "cEIOBTmo", ("--command",), leading=True)[1]
         codes = [value for name, value in found if name == "-c" or name.startswith("--c")]
         logs = [v for name, v in found if name in ("-B", "-I", "-O", "-T") or "--log" in name]
         self.targets += [*others[:1], *logs]
         plain = {"-c", "-q", "-a", "-e", "-f", "--command", "--quiet", "--append", "--return"}
         if any(name not in plain for name, _ in found):  # most others name one more file
             self._doubt("one of the options of script is not known")
+        # Linux takes options after the log too; on a Mac they belong to the command
         if len(others) > 1:
             codes.append(_code(others[1:]))
-        for code in codes:
+        if len(on_mac) > 1 and not on_mac[1].startswith("-"):
+            codes.append(_code(on_mac[1:]))
+        for code in dict.fromkeys(codes):
             self._nested(code)
         if piped and not codes:
             self._doubt("a shell runs what another command prints")
