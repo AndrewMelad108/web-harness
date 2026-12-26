@@ -22,36 +22,54 @@ _SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "pwsh", "powershel
 _POWERSHELLS = {"pwsh", "powershell"}
 _KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac", "{", "}"}
 _KEYWORDS |= {"!", "coproc"}
-# Programs that run another program -> their short options that take a value.
+# Programs that run another program -> their options: the short ones that take a value, the
+# other short ones, the long ones that take a value, the other long ones. After an option that
+# is not here, the guard cannot tell whether the next word is its value or the program.
 _WRAPPERS = {
-    "sudo": "ugpCrtThUDR", "doas": "uC", "env": "uC", "nohup": "", "time": "fo", "nice": "n",
-    "command": "", "builtin": "", "exec": "a", "xargs": "InPLsdEaJRS", "timeout": "sk",
-    "gtimeout": "sk", "stdbuf": "ioe", "ionice": "cn", "setsid": "", "flock": "wE",
-    "watch": "nq", "caffeinate": "tw", "busybox": "", "unbuffer": "", "taskset": "", "chrt": "",
-    "parallel": "jNnaCdILSsP",
+    "sudo": ("ugpCrtThUDR", "", "user group prompt host close-from chdir", ""),
+    "doas": ("uC", "", "", ""),
+    "env": ("uCaP", "iv0S", "unset chdir argv0", "ignore-environment null debug split-string"),
+    "nohup": ("", "", "", ""),
+    "time": ("fo", "pvaql", "format output", "portability verbose append quiet"),
+    "nice": ("n", "0123456789", "adjustment", ""),
+    "command": ("", "pvV", "", ""),
+    "builtin": ("", "", "", ""),
+    "exec": ("a", "cl", "", ""),
+    "xargs": (
+        "InPLsdEaJRS", "0rtpxoiel", "max-args max-procs delimiter arg-file max-chars",
+        "null no-run-if-empty verbose interactive exit open-tty replace eof max-lines",
+    ),
+    "timeout": ("sk", "vfp", "signal kill-after", "foreground preserve-status verbose"),
+    "gtimeout": ("sk", "vfp", "signal kill-after", "foreground preserve-status verbose"),
+    "stdbuf": ("ioe", "", "input output error", ""),
+    "ionice": ("cn", "t", "class classdata", "ignore"),
+    "setsid": ("", "cfw", "", "ctty fork wait"),
+    "flock": (
+        "wE", "sxeunoFc", "timeout wait conflict-exit-code",
+        "shared exclusive unlock nonblock nb close no-fork verbose command",
+    ),
+    "watch": (
+        "nq", "bcCdegprtwx", "interval equexit",
+        "beep color no-color differences errexit chgexit precise no-title no-wrap exec",
+    ),
+    "caffeinate": ("tw", "dimsu", "", ""),
+    "busybox": ("", "", "", ""),
+    "unbuffer": ("", "p", "", ""),
+    "taskset": ("", "acp", "", "all-tasks cpu-list pid"),
+    "chrt": ("TPD", "abfiordmpvR", "", "batch fifo idle other rr all-tasks max pid verbose"),
+    "parallel": (
+        "jNnaCdILSsPEJD", "kmXqrtuvpx0",
+        "jobs joblog colsep delimiter arg-file max-args max-procs tmpdir results delay timeout "
+        "retries halt",
+        "keep-order will-cite bar progress eta tag line-buffer dry-run null verbose group "
+        "ungroup no-notice no-run-if-empty xargs quote",
+    ),
 }  # fmt: skip
-# Their long options, by their full names. The guard asks about any other one, or a short form
-# of one: it cannot tell whether the next word is its value or the program.
-_LONG_VALUES = {
-    "--signal", "--kill-after", "--unset", "--chdir", "--adjustment", "--output", "--format",
-    "--input", "--error", "--class", "--classdata", "--max-args", "--max-procs", "--delimiter",
-    "--arg-file", "--max-chars", "--user", "--group", "--interval", "--timeout", "--prompt",
-    "--host", "--close-from", "--jobs", "--joblog", "--colsep", "--conflict-exit-code",
-}  # fmt: skip
-_LONG_FLAGS = {
-    "--", "--help", "--version", "--verbose", "--quiet", "--null", "--ignore-environment",
-    "--debug", "--no-run-if-empty", "--interactive", "--exit", "--open-tty", "--replace",
-    "--foreground", "--preserve-status", "--portability", "--append", "--shared", "--exclusive",
-    "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--command", "--ctty", "--fork",
-    "--differences", "--no-title", "--beep", "--errexit", "--chgexit", "--color", "--exec",
-    "--precise", "--no-wrap", "--cpu-list", "--ignore", "--split-string", "--keep-order",
-    "--will-cite", "--bar", "--progress", "--tag", "--line-buffer", "--dry-run",
-}  # fmt: skip
+_OWN_WORDS = {"timeout": 1, "gtimeout": 1, "flock": 1, "taskset": 1, "chrt": 1}
 # Builtins that give variables a value nobody knows yet -> their options that take a value.
 _READS = {"read": "dinNptu", "mapfile": "dnOsuCc", "readarray": "dnOsuCc", "getopts": ""}
 # Code whose parts can run more than once, or later than where they stand.
 _AGAIN = re.compile(r"\b(?:for|while|until|select|function|eval|trap)\b|\(\s*\)")
-_OWN_WORDS = {"timeout": 1, "gtimeout": 1, "flock": 1, "taskset": 1, "chrt": 1}
 _SET_VARIABLES = {"export", "declare", "typeset", "local", "readonly"}
 # Variables that hold no secret; any other one stays unknown.
 _KNOWN = ("HOME", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME", "CLAUDE_PROJECT_DIR")
@@ -280,14 +298,14 @@ def _env_script(args: list[Word]) -> tuple[Word, list[Word]] | None:
             text = part(option, option.partition("=")[2])
             return (text, rest) if "=" in option else (rest[0], rest[1:]) if rest else None
         if option.startswith("--"):
-            rest = rest[option in _LONG_VALUES :]
+            rest = rest[option[2:] in _WRAPPERS["env"][2].split() :]
             continue
         for index, letter in enumerate(option[1:], 2):
             if letter == "S":
                 if option[index:]:
                     return part(option, option[index:]), rest
                 return (rest[0], rest[1:]) if rest else None
-            if letter in "uC":
+            if letter in _WRAPPERS["env"][0]:
                 rest = rest[index == len(option) :]
                 break
     return None
@@ -303,22 +321,29 @@ def _replaced_by_xargs(own: list[Word]) -> str:
     return ""
 
 
-def _skip_options(rest: list[Word], short: str) -> list[Word]:
-    """What follows a wrapper's own options."""
-    while rest and rest[0].startswith("-"):
-        option = rest.pop(0)
+def _own_options(name: str, args: list[Word]) -> tuple[int, bool]:
+    """How many words are a wrapper's own options, and whether it is known to have them."""
+    values, flags, long_values, long_flags = _WRAPPERS[name]
+    at, known = 0, True
+    while at < len(args) and args[at].startswith("-"):
+        option = args[at]
+        at += 1
         if option == "--":
             break
         if option.startswith("--"):
-            if option in _LONG_VALUES and rest:
-                rest.pop(0)
+            if option[2:] in long_values.split():
+                at += 1
+            elif "=" not in option:
+                known = known and option[2:] in [*long_flags.split(), "help", "version"]
             continue
         for index, letter in enumerate(option[1:], 2):
-            if letter in short:
-                if index == len(option) and rest:
-                    rest.pop(0)
+            if letter in values:
+                at += index == len(option)
                 break
-    return rest
+            if name == "xargs" and letter in "iel":  # the rest is its value: -i%
+                break
+            known = known and letter in flags
+    return min(at, len(args)), known
 
 
 @dataclass
@@ -440,10 +465,12 @@ class _Reader:
             if quote:
                 if char == quote:
                     quote = ""
-                elif char in "(){}\\`":  # whether it counts depends on where the ${ stands
+                elif char in "(){}\\`'\"":  # whether it counts depends on where the ${ stands
                     self._doubt("where a ${...} ends is not clear")
             elif char in "'\"`":
                 quote = char
+            elif char == "$" and self._next("$"):
+                continue  # $$ is a number, also before a bracket
             elif char == "$" and self._next("("):
                 brackets += 1
             elif char == "(":  # it needs no ) of its own
@@ -718,7 +745,7 @@ class _Reader:
         if len(names) >= MAX_NAMES:
             self._doubt("one of its patterns stands for too many files")
             return [word]
-        return [part(word, name) for name in names] if len(names) > 1 else [word]
+        return [part(word, name) for name in names] if names != [word] else [word]
 
     def _redirect(self, sign: str, stdin: dict[str, Word]) -> None:
         while self._next(" ") or self._next("\t"):
@@ -814,13 +841,10 @@ class _Reader:
                 break
             wrappers.append(name)
             rest.pop(0)
-            after = _skip_options(list(rest), _WRAPPERS[name])
-            own = rest[: len(rest) - len(after)]
-            if any(
-                a.startswith("--") and "=" not in a and a not in _LONG_VALUES | _LONG_FLAGS
-                for a in own
-            ):
-                self._doubt(f"it does not know one of the options of {name}")
+            count, known = _own_options(name, rest)
+            own, after = rest[:count], rest[count:]
+            if not known:
+                self._doubt(f"one of the options of {name} is not known")
             if name == "env":
                 if any(re.match(r"-[iv0]*C|--c", a) for a in own):
                     self._doubt("env starts it in another folder")
@@ -863,7 +887,7 @@ class _Reader:
             and "$" in program
             or re.search(r"^-|\s", program)
             or rest[0].glob
-            and re.search(r"[*?\[]", program)
+            and re.search(r"[*?\[]|\{.*(?:,|\.\.)", program)
             and program not in ("[", "[[")
         ):
             self._doubt("which program it runs is only known when it runs")
