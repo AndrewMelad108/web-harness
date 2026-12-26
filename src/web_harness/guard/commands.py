@@ -961,6 +961,9 @@ class _Reader:
         codes = [value for name, value in found if name == "-c" or name.startswith("--c")]
         logs = [v for name, v in found if name in ("-B", "-I", "-O", "-T") or "--log" in name]
         self.targets += [*others[:1], *logs]
+        plain = {"-c", "-q", "-a", "-e", "-f", "--command", "--quiet", "--append", "--return"}
+        if any(name not in plain for name, _ in found):  # most others name one more file
+            self._doubt("one of the options of script is not known")
         if len(others) > 1:
             codes.append(_code(others[1:]))
         for code in codes:

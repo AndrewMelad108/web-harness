@@ -494,6 +494,7 @@ class PolicyTests(TempHomeTestCase):
             "script -q /dev/null git commit -m x",
             "script -qc ls .claude/settings.json",
             "script -O .claude/settings.json -c ls",
+            "script --log-out /tmp/a --log-in .claude/settings.json -c ls /dev/null",
             "env A=1",
         )
         ask = (
@@ -511,6 +512,8 @@ class PolicyTests(TempHomeTestCase):
             "parallel --results .claude ls ::: b",
             "parallel --results=.claude ls ::: b",
             "time -o .claude/settings.json ls",
+            "script -qc ls --timing=.claude/settings.json /dev/null",
+            "script -t.claude/settings.json -c ls /dev/null",
             "{g..g..1}it commit",
         )
         allow = (
