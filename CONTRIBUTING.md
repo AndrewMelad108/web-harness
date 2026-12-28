@@ -39,7 +39,7 @@ a line when known, and a one-line hint. Please add:
 
 ## Adding a skill or MCP server to the catalog
 
-The catalogs (`src/web_harness/skills/catalog.py` for skills, `src/web_harness/mcp/catalog.py`
+The catalogs (`src/web_harness/skills/catalog.py` for skills, `src/web_harness/mcp_catalog.py`
 for MCP servers) are allowlists. To propose an entry:
 
 - it must come from an official vendor or a well-known author,

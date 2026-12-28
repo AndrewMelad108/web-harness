@@ -23,12 +23,11 @@ from pathlib import Path
 from ... import proc
 from ...core.snapshot import git
 from ...paths import global_state_dir
-from ..common import Paths, plain, tail
+from ..common import Paths, plain
 from ..quiet import ENV
 from ..results import Problem
-from .project import BUILD_CONFIGS, LOCKS, TSCONFIG, JsPackage
+from .project import BUILD_CONFIGS, LOCK_NAMES, TSCONFIG, JsPackage
 
-MODES = ("auto", "always", "never")
 ROUTES = re.compile(
     r"(?:^|/)(?:app/(?:.+/)?(?:page|layout|route|loading|error|not-found|template|default)|"
     r"src/routes/.+|app/routes(?:/.+|)|pages/.+|middleware|proxy|instrumentation)"
@@ -74,7 +73,6 @@ SIZE_STEP = 5 * 1024  # a smaller change in size is not worth a line
 class Built:
     problems: list[Problem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    tail: str = ""
 
 
 def why(package: JsPackage, changes: list[tuple[str, str]], mode: str) -> str:
@@ -85,7 +83,7 @@ def why(package: JsPackage, changes: list[tuple[str, str]], mode: str) -> str:
         return "web.build is always"
     if not package.framework[1] and "vite" not in package.deps:
         return ""  # a library: its types and tests are enough
-    setup = {"package.json", TSCONFIG, *(lock for lock, _ in LOCKS), *BUILD_CONFIGS}
+    setup = {"package.json", TSCONFIG, *LOCK_NAMES, *BUILD_CONFIGS}
     for path, status in changes:
         inside = path[len(package.rel) + 1 :] if package.rel else path
         if inside.rsplit("/", 1)[-1] in setup:
@@ -172,7 +170,6 @@ def run(
             )
             return built
         built.problems += found
-        built.tail = tail(out)
         return built
     _sizes(package, built, budget_kb)
     return built

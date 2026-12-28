@@ -7,6 +7,35 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `web-harness check --base origin/main` reads everything since the branch left main, and
+  `--format github` writes the findings on the lines of a pull request. See
+  [Checks outside a task](docs/ci.md).
+- `checks.on_stop` (off by default): when Claude Code says it is done and no task is open, the
+  detectors read the change, and a critical finding goes back to it once. Install the guard
+  again to get the hook: `web-harness rules sync --hooks`.
+- Agent permissions: a change that lets agents do more without asking is flagged, in the settings
+  of Claude Code, Codex, Gemini, Cursor and VS Code. Running anything without asking, and
+  removing a `deny` rule, fail the checks.
+- CI security: a workflow where a stranger's pull request or text can run commands with your
+  secrets fails the checks. `write-all` and actions from `@main` are warnings.
+- Repeated code: a new block that another file already has is a warning, with the place of the
+  first one.
+- Install scripts (`postinstall`, `prepare`...) that a change adds to package.json are shown.
+- Web security also finds `cors()` without a list, a file path or an address taken from the
+  request, objects merged key by key, tokens made with `Math.random` or `random`, and login
+  tokens accepted without a signature. Emptying an element (`innerHTML = ""`) is no longer
+  flagged.
+- The smoke launch notes a page that jumps while it loads (CLS above 0.25).
+- Unfinished work is found: a comment where the rest of the code was (`// ... existing code ...`)
+  and a breakpoint fail the checks. "Not implemented", "in a real app this would...", made-up data
+  "for now", filler text and placeholder pictures are shown to QA and to you.
+- Unknown packages: an import that neither package.json nor the lock file knows fails the checks,
+  because agents invent package names and people publish harmful packages under them. A package
+  that is only there for another one, and a Python import that no requirements file explains, are
+  warnings. Nothing is looked up on the internet.
+- Hidden text: characters that a person does not see, in code or in the files that agents follow
+  (`AGENTS.md`, `CLAUDE.md`, Cursor rules...), and lines there that tell agents to keep something
+  from you. `web-harness doctor` reads the files that are already in the project.
 - Task board, from mobile-harness: every project has Backlog, To do, In progress and Done in the
   virtual office. Add and drag cards, ask the Lead to add or move them, and give a card to the
   team with Start: it follows the task to Done. **Import tasks** has the Lead bring your tickets
@@ -39,6 +68,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
+- The guard also asks before `rsync --delete`, `tar --remove-files`, `rclone`, `gsutil`,
+  `rails db:...`, `pkill`, `killall`, `systemctl stop`, `crontab`, `nc` and sending mail, and
+  refuses `mkfs.ext4`, `parted`, `wipefs` and other disk tools.
 - The guard treats the project's ticket server, and any server named after a tracker, like your
   own connections: every tool that does more than read asks you first.
 - In the office, a Claude Code Lead can read tickets from the project's tracker servers.

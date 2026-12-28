@@ -65,12 +65,7 @@ def status_lines(provider: str, root: Path | None) -> list[str]:
     else:
         for pid, prof in saved.items():
             st = profiles.auth_status(provider, prof.dir)
-            mismatch = (
-                st.logged_in is True
-                and bool(prof.email)
-                and bool(st.email)
-                and prof.email.lower() != st.email.lower()
-            )
+            mismatch = st.is_other(prof.email)
             if st.logged_in is True and not mismatch:
                 mark = "✓"
             elif st.logged_in is False or mismatch:
@@ -187,9 +182,7 @@ def apply_use(
     st = profiles.auth_status(provider, prof.dir)
     if st.logged_in is False:
         say(f"Note: not signed in yet. Run: {profiles.login_hint(provider, prof.dir)}")
-    elif (
-        st.logged_in is True and prof.email and st.email and prof.email.lower() != st.email.lower()
-    ):
+    elif st.is_other(prof.email):
         say(
             f"Note: {provider} is signed in as {st.email}, while this project expects "
             f"{prof.email}. Run: {profiles.login_hint(provider, prof.dir, switch=True)}"

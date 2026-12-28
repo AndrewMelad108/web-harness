@@ -68,8 +68,11 @@ See the [virtual office guide](docs/ui.md) for setup, desktop builds and voice i
 | 🎭 **Your Playwright or Cypress suite, first** | The harness runs the project's own browser tests before an agent tries the change. The tester proposes a new Playwright test for each thing it checked, and you choose which ones join the suite. |
 | 🚫 **Tamper-proof tests** | Editing an existing test, adding `.skip` or `.only`, suppressing lint or type errors, or re-recording a snapshot is flagged, and needs a reason or your approval. |
 | 🚪 **Who gets in?** | Every new or changed Django or FastAPI endpoint is called without a login and as another user, with your own tests' data. One that lets them in goes back to the Implementer, then to QA and the report. No tokens. |
+| 🚧 **"Done" means done** | `// ... rest of the code`, "not implemented", made-up data "for now", a forgotten breakpoint, and a package that no file of the project asks for (agents invent names) are found in the change. So are characters nobody can see, in the code and in the files agents follow. No tokens. |
+| 🔓 **Who watches the agents' settings?** | A change that lets agents do more without asking (a wider permission, a removed rule, a new hook or MCP server), a CI workflow that a stranger's pull request can use, and a script that runs while packages install are found in the change. No tokens. |
+| 🔁 **On every pull request too** | `web-harness check --base origin/main --format github` writes the findings on the lines of the pull request, and `checks.on_stop` reads the change each time Claude Code says it is done. See [checks outside a task](docs/ci.md). |
 | 🧬 **Tests that notice mistakes** | The harness breaks the changed lines on purpose, in a copy, and runs the tests. A mistake that no test notices goes back to the Implementer, then to QA and the report. No tokens. |
-| 🕸️ **Web-aware detectors** | Missing or risky database migrations, secrets in public variables, server code in client components, server actions with no login check, raw HTML, SQL built from text, CORS and cookie mistakes, new environment variables, duplicate libraries, keyboard and screen-reader problems, hardcoded strings and RTL issues. |
+| 🕸️ **Web-aware detectors** | Missing or risky database migrations, secrets in public variables, server code in client components, server actions with no login check, raw HTML, SQL built from text, file paths and addresses taken from the request, guessable tokens, CORS and cookie mistakes, code copied from another file, new environment variables, duplicate libraries, keyboard and screen-reader problems, hardcoded strings and RTL issues. |
 | 📓 **Learns from its problems** | Every task leaves a scenario (what you asked, who did what with which model, checks, reviews, outcome) and its problems in a log. A problem that comes back in two tasks becomes one suggested project rule, saved only with your OK and reviewed every 90 days. |
 | 🧾 **Evidence-first QA** | Every acceptance criterion gets a test, a screenshot, a log or a check. The report shows what was verified ✓ and what was not ⚠. |
 | 🔐 **Safety guard on every agent** | Native hooks in all three CLIs: no reading secrets, no deploys, no production databases, no pushes and no destructive commands without your one-time approval. |
@@ -131,7 +134,7 @@ React app, are supported: each package a change touches is checked with its own 
 checks use only what the project already has installed; nothing is downloaded. Details:
 [JavaScript and TypeScript](docs/platforms/javascript.md), [Python](docs/platforms/python.md).
 
-The diff detectors (test tampering, secrets, server and browser boundary, web security,
+The diff detectors (test tampering, unfinished work, unknown packages, hidden text, agent permissions, CI workflows, repeated code, secrets, server and browser boundary, web security,
 data migrations, release impact, stack lock, accessibility, translations, hardcoded text,
 RTL, architecture layers) read every platform's files.
 
@@ -229,6 +232,7 @@ enabled = true             # the code map: Graphify, on this computer, code only
 - [JavaScript and TypeScript](docs/platforms/javascript.md) and [Python](docs/platforms/python.md): what is detected, each check, and what a change reaches.
 - [Browser testing](docs/browser-testing.md): the smoke launch, `preview`, an agent's browser test, your Playwright or Cypress suite, test accounts, and what the tester may never do.
 - [Access check](docs/access-check.md): new Django and FastAPI endpoints, called as the wrong person.
+- [Checks outside a task](docs/ci.md): the checks on a pull request, and when Claude Code says it is done.
 - [Test strength](docs/test-strength.md): deliberate mistakes in the change, and what happens when no test notices.
 - [Safety](docs/safety.md): the guard, approvals, secrets, tests that cannot be gamed, and the known gaps.
 - [Configuration](docs/configuration.md): every setting, globally and per project.

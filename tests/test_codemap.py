@@ -109,6 +109,7 @@ class CodeMapTests(TempHomeTestCase):
             self.assertFalse(codemap.refresh(self.root, {"map": {"enabled": True}}, log, run))
 
     def test_install_pins_the_reviewed_version(self) -> None:
+        self.no_uv.stop()
         spec = f"graphifyy=={codemap.VERSION}"
         with mock.patch("shutil.which", which({"uv": "/bin/uv", "pipx": "/bin/pipx"})):
             self.assertEqual(
@@ -181,10 +182,8 @@ class CodeMapTests(TempHomeTestCase):
         self.assertNotIn("may miss recent changes", note)
         self.assertIn("may miss recent changes", codemap.role_note(self.root, "qa", fresh=False))
         self.assertEqual(codemap.role_note(self.root, "tester"), "")
-        self.assertEqual(codemap.rules_note(self.root, {"map": {"enabled": False}}), "")
-        self.assertIn(
-            "web-harness map query", codemap.rules_note(self.root, {"map": {"enabled": True}})
-        )
+        self.assertEqual(codemap.rules_note({"map": {"enabled": False}}), "")
+        self.assertIn("web-harness map query", codemap.rules_note({"map": {"enabled": True}}))
 
     def test_setting_is_checked(self) -> None:
         cfg = deep_merge(deep_merge(DEFAULT_GLOBAL, DEFAULT_PROJECT), {"map": {"enabled": "yes"}})

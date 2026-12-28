@@ -11,10 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 from web_harness import mcp
+from web_harness import mcp_catalog as catalog
 from web_harness.cli import main
 from web_harness.guard import hook, mcp_rules
 from web_harness.guard.policy import Policy, Verdict
-from web_harness.mcp import catalog
+from web_harness.platforms.detect import PLATFORMS, UI_PLATFORMS
 from web_harness.providers.base import AgentCall
 from web_harness.providers.claude import ClaudeProvider
 
@@ -30,6 +31,11 @@ def status(root: Path) -> str:
 
 
 class CatalogTests(TempHomeTestCase):
+    def test_the_platform_lists_are_the_real_ones(self) -> None:
+        # Written out in the catalog, because the guard loads it before every tool call.
+        self.assertEqual(set(PLATFORMS), set(catalog.WEB))
+        self.assertEqual({*UI_PLATFORMS, "python"}, set(catalog.UI))
+
     def test_each_cli_gets_its_own_shape(self) -> None:
         self.assertEqual(DOCS.entry("claude"), {"type": "http", "url": DOCS.url})
         self.assertEqual(DOCS.entry("codex"), {"url": DOCS.url})

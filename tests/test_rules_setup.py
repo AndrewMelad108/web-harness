@@ -69,6 +69,7 @@ class HookTests(TempHomeTestCase):
         self.assertEqual(data["hooks"]["PreToolUse"][0], mine)
         self.assertIn("web_harness guard claude", json.dumps(data["hooks"]))
         self.assertIn("Read(**/.env)", data["permissions"]["deny"])
+        self.assertEqual(1, len(data["hooks"]["Stop"]))
         self.assertTrue(generator.hook_installed("claude", home))
         self.assertTrue(settings.with_name("settings.json.web-harness.bak").exists())
         self.assertTrue(generator.uninstall_hook("claude", home))
@@ -83,6 +84,7 @@ class HookTests(TempHomeTestCase):
             self.assertTrue(path.exists())
             self.assertTrue(generator.hook_installed(cli, home))
             self.assertNotIn("permissions", json.loads(path.read_text()))
+            self.assertNotIn("Stop", path.read_text())
             self.assertTrue(generator.uninstall_hook(cli, home))
             self.assertFalse(generator.hook_installed(cli, home))
 

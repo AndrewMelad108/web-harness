@@ -8,7 +8,7 @@ itself."""
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from typing import Any
 
 from .commands import options
 
@@ -34,7 +34,7 @@ CLOUD = frozenset(
         "vercel", "vc", "netlify", "ntl", "wrangler", "fly", "flyctl", "railway", "render",
         "sst", "cdk", "serverless", "sls", "amplify", "doctl", "surge", "gh-pages", "dokku",
         "eb", "sam", "cap", "kamal", "ansible", "ansible-playbook", "np", "semantic-release",
-        "release-it", "lerna-publish",
+        "release-it", "lerna-publish", "rclone", "gsutil", "bq", "s3cmd", "eksctl",
     }
 )  # fmt: skip
 # Words that keep a cloud tool on this computer.
@@ -45,6 +45,8 @@ CLOUD_LOCAL = {
     "amplify": {"--version", "help"},
     "sst": {"version", "help"},
     "cdk": {"synth", "ls", "list", "diff", "--version"},
+    "rclone": {"ls", "lsd", "lsf", "lsl", "size", "tree", "version", "help", "listremotes"},
+    "gsutil": {"ls", "du", "stat", "version", "help"},
     "terraform": {"fmt", "validate", "version"},
     "tofu": {"fmt", "validate", "version"},
 }
@@ -74,7 +76,16 @@ DATABASE = {
     "django-admin": {"migrate", "flush", "loaddata", "dbshell", "shell"},
     "alembic": {"upgrade", "downgrade", "stamp"},
     "aerich": {"upgrade", "downgrade"},
+    "rails": {"db:", "console", "c", "dbconsole", "runner"},
+    "rake": {"db:"},
     "flask": {"db upgrade", "db downgrade", "db stamp", "shell"},
+}  # fmt: skip
+# Programs that stop or schedule what runs on this computer, and the words that only look.
+SERVICES = {
+    "systemctl": {"status", "show", "cat", "is-active", "is-enabled", "is-failed", "list-units",
+                  "list-unit-files", "list-timers"},
+    "service": set(),
+    "launchctl": {"list", "print", "blame"},
 }  # fmt: skip
 SUPABASE_LOCAL = {"start", "stop", "status", "gen", "init", "--version", "help"}
 DEV_NAMES = re.compile(r"^(?:dev|develop|start|serve|preview|watch|storybook)(?:[:-].+)?$")
@@ -126,6 +137,11 @@ SOURCE_VARIABLE = re.compile(
     r"(?:UV|PIP)_(?:.*INDEX.*|FIND_LINKS|CONFIG_FILE))(?:=|$)",
     re.IGNORECASE,
 )
+# Programs that run the rest of their line as it is.
+RUNNERS = [
+    ("poetry", ["run"]), ("pipenv", ["run"]), ("pdm", ["run"]), ("hatch", ["run"]),
+    ("bundle", ["exec"]),
+]  # fmt: skip
 # The options of npx, and of uvx and `uv run`, that change nothing about what they run.
 _NPX_PLAIN = {
     "-y", "--yes", "--no", "--no-install", "-q", "--quiet", "-s", "--silent", "--bun", "-v",
@@ -294,7 +310,7 @@ def unwrap(program: str, args: list[str]) -> tuple[str, list[str], str]:
             named = program != "uv" or "tool" in leading
             inner, packages = _python_tool(words[program != "uvx" :], named)
             packages = [*filter(_SOURCE.match, leading), *packages]
-        elif program in ("poetry", "pipenv", "pdm", "hatch") and words[:1] == ["run"]:
+        elif (program, words[:1]) in RUNNERS:
             inner = words[1:]
         elif _PYTHON.match(program):
             inner = _python(rest)
@@ -340,6 +356,8 @@ def reason(program: str, args: list[str]) -> str | None:
         program != "rsync" or any(re.match(r"^[^/\s]+:", a) for a in args)
     ):
         return f"`{program}` reaches another computer."
+    if why := _this_computer(program, args, first):
+        return why
     if program == "playwright" and first in ("install", "install-deps", "codegen", "open"):
         return f"`playwright {first}` downloads browsers or opens one."
     if program in ("cypress",) and first in ("open", "install"):
@@ -350,6 +368,29 @@ def reason(program: str, args: list[str]) -> str | None:
         return "Publishing a package needs your approval."
     if program == "twine" and first == "upload":
         return "Publishing a package needs your approval."
+    return None
+
+
+def _this_computer(program: str, args: list[str], first: str) -> str | None:
+    """Commands that delete in passing, stop what others started, or open a way out."""
+    flags = [a for a in args if a.startswith("-")]
+    short = "".join(f[1:] for f in flags if not f.startswith("--"))
+    if program == "rsync" and any(f.startswith(("--del", "--remove-s")) for f in flags):
+        return "This rsync deletes files, not only copies them."
+    if program == "tar" and "--remove-files" in flags:
+        return "This tar deletes the files it packs."
+    if program in ("pkill", "killall", "skill") or program == "fuser" and "k" in short:
+        return "It stops every program that matches, also ones the agent did not start."
+    if program == "kill" and args[-1:] == ["-1"] and len(args) > 1:
+        return "It stops every program you have running."
+    if program in SERVICES and first not in SERVICES[program] | {""}:
+        return f"`{program}` starts, stops or changes services on this computer."
+    if program == "crontab" and "-l" not in flags or program in ("at", "batch"):
+        return "It changes what runs on this computer later, when nobody is looking."
+    if program in ("nc", "ncat", "netcat", "socat") and not ("z" in short and "e" not in short):
+        return f"`{program}` opens a raw connection that can send anything."
+    if program in ("mail", "mailx", "sendmail", "mutt", "msmtp", "swaks"):
+        return "It sends an email."
     return None
 
 
@@ -402,15 +443,10 @@ def packages_named(args: list[str]) -> set[str]:
     return named | set(words[1:2] if words[:1] == ["workspace"] else [])
 
 
-def scripts_named(root: Path, name: str) -> list[tuple[set[str], list[str]]]:
+def scripts_named(packages: list[Any], name: str) -> list[tuple[set[str], list[str]]]:
     """(the package's names, what the script runs) for every package that has the script."""
-    from ..platforms.js import project as js_project
-
-    project = js_project.load(root)
-    if project is None:
-        return []
     found = []
-    for package in project.packages:
+    for package in packages:
         if name in package.scripts:
             hooked = (f"pre{name}", name, f"post{name}")
             names = {package.name, package.rel, f"./{package.rel}"}

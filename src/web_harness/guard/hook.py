@@ -257,6 +257,20 @@ def respond(cli: str, decision: Decision, message: str, role: str) -> tuple[int,
     return 2, "", message
 
 
+def _last_look(
+    event: dict[str, Any], root: Path, paths: ProjectPaths, cfg: dict[str, Any], env: dict[str, str]
+) -> str:
+    if env.get("WEB_HARNESS_ROLE"):  # the harness checks the work of its own agents
+        return ""
+    from . import stop
+
+    try:
+        return stop.answer(event, root, paths, cfg)
+    except Exception as exc:  # noqa: BLE001 - a check that breaks must not keep the agent busy
+        DebugLog(paths.debug).event("error", where="stop check", error=str(exc))
+        return ""
+
+
 def run_hook(cli: str, stdin_text: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     env = dict(os.environ if env is None else env)
     role = env.get("WEB_HARNESS_ROLE", "lead")
@@ -284,6 +298,8 @@ def run_hook(cli: str, stdin_text: str, env: dict[str, str] | None = None) -> tu
         cfg = config.effective(config.load_global(), config.load_project(paths))
     except Exception:  # a broken config must not switch the guard off
         cfg = deep_merge(DEFAULT_GLOBAL, DEFAULT_PROJECT)
+    if event.get("hook_event_name") == "Stop":
+        return 0, _last_look(event, root, paths, cfg, env), ""
     folder = Path(str(event["cwd"])) if event.get("cwd") else None
     policy = Policy(root, cfg, role, env.get("WEB_HARNESS_TASK"), folder)
     tool, _ = tool_call(event)

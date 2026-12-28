@@ -12,9 +12,9 @@ from typing import Any
 from unittest import mock
 
 from web_harness import cli, config, mcp, tickets
+from web_harness import mcp_catalog as catalog
 from web_harness.config.schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge, validate
 from web_harness.guard.policy import Policy, Verdict
-from web_harness.mcp import catalog
 from web_harness.rules import generator
 from web_harness.setup.prompts import Prompter
 from web_harness.setup.wizard import NO_TICKETS, PASTE, _tickets

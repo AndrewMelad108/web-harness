@@ -144,6 +144,7 @@ mutation = "auto"         # do the tests notice mistakes? auto (M and L), always
 mutation_minutes = 3      # the most time that may take; see test-strength.md
 access = true             # call new endpoints as the wrong person; see access-check.md
 access_public = []        # addresses open on purpose, like "/api/shops/*"
+on_stop = false           # read the change when Claude Code says it is done; see ci.md
 
 [privacy]
 allowed_providers = ["claude"]   # only these vendors may see this project's code

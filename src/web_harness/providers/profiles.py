@@ -82,6 +82,14 @@ class AuthStatus:
     detail: str = ""
     config_dir: str = ""
 
+    def is_other(self, email: str) -> bool:
+        """Signed in, and surely as someone else than `email`."""
+        return (
+            self.logged_in is True
+            and bool(email and self.email)
+            and email.lower() != self.email.lower()
+        )
+
     def summary(self) -> str:
         if self.logged_in is True:
             who = f"as {self.email}" if self.email else ""
@@ -142,11 +150,6 @@ def selected(cfg: dict[str, Any], provider: str) -> Profile | None:
     if not pid:
         return None
     return for_provider(cfg, provider).get(pid)
-
-
-def env_for(cfg: dict[str, Any], provider: str) -> dict[str, str]:
-    profile = selected(cfg, provider)
-    return profile.env() if profile is not None else {}
 
 
 def profile_dirs(cfg: dict[str, Any], provider: str) -> list[tuple[str, Path]]:
@@ -397,7 +400,7 @@ def global_lines(
                 )
             )
         elif status.logged_in is True:
-            if profile.email and status.email and profile.email.lower() != status.email.lower():
+            if status.is_other(profile.email):
                 lines.append(
                     (
                         None,
@@ -466,12 +469,7 @@ def project_lines(cfg: dict[str, Any]) -> list[tuple[bool | None, str, str]]:
                     f"Run: {login_hint(provider, profile.dir)}",
                 )
             )
-        elif (
-            status.logged_in is True
-            and profile.email
-            and status.email
-            and profile.email.lower() != status.email.lower()
-        ):
+        elif status.is_other(profile.email):
             lines.append(
                 (
                     False,

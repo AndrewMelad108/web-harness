@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   Activity,
   Files,
@@ -43,6 +43,28 @@ function describe(log: Log) {
   );
 }
 
+// Memo: a patch can be thousands of lines, and every log line renders the inspector.
+const Patch = memo(function Patch({ text }: { text: string }) {
+  return (
+    <pre dir="ltr" className="patch">
+      {text.split("\n").map((line, i) => (
+        <div
+          key={i}
+          className={
+            line.startsWith("+")
+              ? "added"
+              : line.startsWith("-")
+                ? "deleted"
+                : ""
+          }
+        >
+          {line}
+        </div>
+      ))}
+    </pre>
+  );
+});
+
 export function Inspector({
   path,
   state,
@@ -64,6 +86,8 @@ export function Inspector({
     [error, fail] = useState("");
   const [refresh, reload] = useState(0);
   const t = state.task;
+  // The diff follows the task. The doctor starts every CLI, so it runs only when asked.
+  const version = tab === "Files" ? t?.updated_at : undefined;
   useEffect(() => {
     if (focus) choose("Activity");
   }, [focus]);
@@ -79,7 +103,7 @@ export function Inspector({
         .then(setHealth)
         .catch((e) => !c.signal.aborted && fail(e.message));
     return () => c.abort();
-  }, [tab, refresh, path, t?.updated_at]);
+  }, [tab, refresh, path, version]);
   const runs = state.spend.runs.filter((r) => !focus || r.role === focus);
   const filtered = logs.filter(
     (l) =>
@@ -194,22 +218,7 @@ export function Inspector({
                         : ""}
                       {diff.truncated ? "Patch truncated." : ""}
                     </p>
-                    <pre dir="ltr" className="patch">
-                      {diff.patch.split("\n").map((line, i) => (
-                        <div
-                          key={i}
-                          className={
-                            line.startsWith("+")
-                              ? "added"
-                              : line.startsWith("-")
-                                ? "deleted"
-                                : ""
-                          }
-                        >
-                          {line}
-                        </div>
-                      ))}
-                    </pre>
+                    <Patch text={diff.patch} />
                   </>
                 )}
               </>

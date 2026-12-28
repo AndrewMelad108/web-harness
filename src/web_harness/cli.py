@@ -11,6 +11,7 @@ import json
 import secrets
 import sys
 import traceback
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
@@ -40,6 +41,32 @@ def _print(result: flow.StepResult, as_json: bool = False) -> int:
     else:
         print(result.message)
     return EXIT_OK if result.ok else EXIT_FAIL
+
+
+def _print_checks(lines: Iterable[tuple[bool | None, str, str]], prefix: str = "") -> bool:
+    """Print (ok, detail, fix) lines; whether nothing failed."""
+    from .doctor import MARK
+
+    good = True
+    for ok, detail, fix in lines:
+        print(
+            f"{MARK[ok]} {prefix}{detail}" + (f"\n    fix: {fix}" if fix and ok is not True else "")
+        )
+        good = good and ok is not False
+    return good
+
+
+def _go_ahead(yes: bool) -> int | None:
+    """None when the user (or --yes) agrees, else the exit code."""
+    if yes:
+        return None
+    if not sys.stdin.isatty():
+        print("\nNothing changed. Add --yes to go ahead.")
+        return EXIT_FAIL
+    if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing changed.")
+        return EXIT_OK
+    return None
 
 
 # ---- task commands --------------------------------------------------------------------------
@@ -159,8 +186,7 @@ def _task_open(paths: ProjectPaths) -> bool:
 def _sync_lead_rules(root: Path, cfg: dict[str, Any]) -> None:
     from .rules import generator
 
-    agents = root / "AGENTS.md"
-    if agents.exists() and generator.BEGIN in agents.read_text(encoding="utf-8"):
+    if generator.has_block(root):
         generator.sync_project(root, cfg)
         print("AGENTS.md: the Lead's instructions are updated.")
 
@@ -465,12 +491,9 @@ def cmd_skills(args: argparse.Namespace) -> int:
         return EXIT_OK
     if action == "check":
         lines = skills.doctor_lines(root, platforms)
-        for ok, detail, fix in lines:
-            mark = {True: "✓", False: "✗", None: "⚠"}[ok]
-            print(f"{mark} {detail}" + (f"\n    fix: {fix}" if fix and ok is not True else ""))
         if not lines:
             print("No skills installed.")
-        return EXIT_FAIL if any(ok is False for ok, _, _ in lines) else EXIT_OK
+        return EXIT_OK if _print_checks(lines) else EXIT_FAIL
     found = skills.plan(root, platforms)
     if action == "remove":
         names = args.names or []
@@ -500,9 +523,7 @@ def cmd_skills(args: argparse.Namespace) -> int:
             )
             return EXIT_FAIL
         chosen = [skills.BY_NAME[n] for n in dict.fromkeys(names)]
-    store = TaskStore(paths) if paths.config.exists() else None
-    if store is not None and store.active() is not None:
-        print("A task is open. Finish or close it first, so its changes stay apart.")
+    if _task_open(paths):
         return EXIT_FAIL
     if action == "remove":
         print(f"Remove {', '.join(args.names)} from every agent CLI in this project.")
@@ -512,13 +533,8 @@ def cmd_skills(args: argparse.Namespace) -> int:
         if action == "update" and current is not None:
             old = str(current.entry.get("commit") or "")
             print(f"  changes: {skill.source.url}/compare/{old}...{skill.source.commit}")
-    if not args.yes:
-        if not sys.stdin.isatty():
-            print("\nNothing changed. Add --yes to go ahead.")
-            return EXIT_FAIL
-        if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Nothing changed.")
-            return EXIT_OK
+    if (stop := _go_ahead(args.yes)) is not None:
+        return stop
     if action == "remove":
         left = install.remove(root, args.names)
         print(f"Could not remove: {', '.join(left)}" if left else "Removed.")
@@ -573,12 +589,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return EXIT_OK
     if action == "check":
         lines = mcp.doctor_lines(root, platforms, providers)
-        for ok, detail, fix in lines:
-            mark = {True: "✓", False: "✗", None: "⚠"}[ok]
-            print(f"{mark} {detail}" + (f"\n    fix: {fix}" if fix and ok is not True else ""))
         if not lines:
             print("No MCP servers added by web-harness.")
-        return EXIT_FAIL if any(ok is False for ok, _, _ in lines) else EXIT_OK
+        return EXIT_OK if _print_checks(lines) else EXIT_FAIL
     names = list(dict.fromkeys(args.names or []))
     adding: list[mcp.Server] = []
     removing: list[str] = []
@@ -602,17 +615,15 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         if not names:
             print("Name the servers, or use --recommended. See: web-harness mcp list")
             return EXIT_FAIL
-        own = mcp.user_connections()
-        unknown = [n for n in names if mcp.lookup(n, None) is None]
+        servers = {n: mcp.lookup(n, None) for n in dict.fromkeys(names)}
+        unknown = [n for n in names if servers[n] is None]
         if unknown:
             print(
                 f"Not in the catalog or your connections: {', '.join(unknown)}. "
                 "See: web-harness mcp list"
             )
             return EXIT_FAIL
-        for name in dict.fromkeys(names):
-            server = mcp.find(name) or (own[name].server() if name in own else None)
-            assert server is not None
+        for server in filter(None, servers.values()):
             problems = mcp.missing_needs(server)
             if problems:
                 print(f"{server.name}: not added, {'; '.join(problems)}.")
@@ -620,9 +631,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
             adding.append(server)
         if not adding:
             return EXIT_FAIL
-    store = TaskStore(paths) if paths.config.exists() else None
-    if store is not None and store.active() is not None:
-        print("A task is open. Finish or close it first, so its changes stay apart.")
+    if _task_open(paths):
         return EXIT_FAIL
     try:
         changes = mcp.plan(root, adding, removing, providers)
@@ -641,13 +650,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         print(f"\n{change.diff()}", end="")
         if change.tracked:
             print(f"Note: {change.rel} is in git, so your team gets this change when you commit.")
-    if not args.yes:
-        if not sys.stdin.isatty():
-            print("\nNothing changed. Add --yes to go ahead.")
-            return EXIT_FAIL
-        if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Nothing changed.")
-            return EXIT_OK
+    if (stop := _go_ahead(args.yes)) is not None:
+        return stop
     backup = mcp.apply(root, changes)
     if paths.config.exists():
         from .rules import generator
@@ -731,10 +735,7 @@ def cmd_account(args: argparse.Namespace) -> int:
         if not lines:
             print("This project uses the computer's own git name and email.")
             return EXIT_OK
-        for ok, detail, fix in lines:
-            mark = {True: "✓", False: "✗", None: "⚠"}[ok]
-            print(f"{mark} {detail}" + (f"\n    fix: {fix}" if fix and ok is not True else ""))
-        return EXIT_FAIL if any(ok is False for ok, _, _ in lines) else EXIT_OK
+        return EXIT_OK if _print_checks(lines) else EXIT_FAIL
 
     if not args.id:
         print(f"Name the account: web-harness account {action} <id>")
@@ -807,13 +808,8 @@ def cmd_account(args: argparse.Namespace) -> int:
     if chosen.changes:
         print("This repository's git config (.git/config) changes:")
         print("\n".join(chosen.lines()))
-        if not args.yes:
-            if not sys.stdin.isatty():
-                print("\nNothing changed. Add --yes to go ahead.")
-                return EXIT_FAIL
-            if input("\nGo ahead? [y/N] ").strip().lower() not in ("y", "yes"):
-                print("Nothing changed.")
-                return EXIT_OK
+        if (stop := _go_ahead(args.yes)) is not None:
+            return stop
     else:
         print("Nothing to change in the git config.")
     backup = accounts.apply(root, chosen)
@@ -890,23 +886,12 @@ def cmd_profiles(args: argparse.Namespace) -> int:
         return EXIT_OK
 
     if action == "check":
-        failed = False
+        good = True
         for provider in allowed:
-            for ok, detail, fix in provider_profiles.global_lines(global_cfg, provider):
-                mark = {True: "✓", False: "✗", None: "⚠"}[ok]
-                print(f"{mark} {detail}" + (f"\n    fix: {fix}" if fix and ok is not True else ""))
-                if ok is False:
-                    failed = True
+            good &= _print_checks(provider_profiles.global_lines(global_cfg, provider))
         if root is not None:
-            for ok, detail, fix in provider_profiles.project_lines(effective_cfg):
-                mark = {True: "✓", False: "✗", None: "⚠"}[ok]
-                print(
-                    f"{mark} [project] {detail}"
-                    + (f"\n    fix: {fix}" if fix and ok is not True else "")
-                )
-                if ok is False:
-                    failed = True
-        return EXIT_FAIL if failed else EXIT_OK
+            good &= _print_checks(provider_profiles.project_lines(effective_cfg), "[project] ")
+        return EXIT_OK if good else EXIT_FAIL
 
     provider = args.provider
     pid = args.id
@@ -941,12 +926,7 @@ def cmd_profiles(args: argparse.Namespace) -> int:
             print(f"  guard installed in {hook_path}")
         if status.logged_in is False:
             print(f"Not signed in yet. Run: {provider_profiles.login_hint(provider, prof.dir)}")
-        elif (
-            status.logged_in is True
-            and prof.email
-            and status.email
-            and prof.email.lower() != status.email.lower()
-        ):
+        elif status.is_other(prof.email):
             print(
                 f"Note: {provider} is currently signed in as {status.email}, while this profile "
                 f"expects {prof.email}. Run: "
@@ -978,14 +958,16 @@ def cmd_profiles(args: argparse.Namespace) -> int:
 
 def cmd_provider_shortcut(args: argparse.Namespace) -> int:
     """Quick interactive account viewer/switcher: `web-harness claude|codex|agy [profile]`."""
+    return _use_provider(args.provider_name, args.profile, find_project_root(), args.global_scope)
+
+
+def _use_provider(provider: str, profile: str, root: Path | None, everywhere: bool) -> int:
     from .providers import manage
     from .setup.prompts import Prompter
 
-    provider = args.provider_name
-    root = find_project_root()
-    if args.profile:
-        scope = "global" if args.global_scope else ("project" if root is not None else "global")
-        ok = manage.apply_use(provider, args.profile, root=root, scope=scope)
+    if profile:
+        scope = "global" if everywhere or root is None else "project"
+        ok = manage.apply_use(provider, profile, root=root, scope=scope)
         return EXIT_OK if ok else EXIT_FAIL
     if not sys.stdin.isatty():
         print("\n".join(manage.status_lines(provider, root)))
@@ -996,7 +978,6 @@ def cmd_provider_shortcut(args: argparse.Namespace) -> int:
 def cmd_connect(args: argparse.Namespace) -> int:
     """Unified hub and switcher for `web-harness connect` and `web-harness <service>`."""
     from .mcp import connect
-    from .providers import manage as provider_manage
     from .setup.prompts import Prompter
 
     root = find_project_root()
@@ -1016,14 +997,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
 
     kind, name = resolved
     if kind == "provider":
-        if target:
-            scope = "global" if args.global_scope else ("project" if root is not None else "global")
-            ok = provider_manage.apply_use(name, target, root=root, scope=scope)
-            return EXIT_OK if ok else EXIT_FAIL
-        if not sys.stdin.isatty():
-            print("\n".join(provider_manage.status_lines(name, root)))
-            return EXIT_OK
-        return provider_manage.manage_provider(name, Prompter(), root)
+        return _use_provider(name, target, root, args.global_scope)
 
     if kind == "github":
         if target:
@@ -1088,7 +1062,7 @@ def cmd_providers(args: argparse.Namespace) -> int:
         status = provider_profiles.auth_status(
             name, prof.dir if prof else "", exe=provider.executable()
         )
-        mark = {True: "✓", False: "✗", None: "⚠"}[status.logged_in]
+        mark = doctor.MARK[status.logged_in]
         print(f"  {mark} auth: {status.summary()}")
         if status.logged_in is False:
             print(f"      fix: {provider_profiles.login_hint(name, prof.dir if prof else '')}")
@@ -1734,8 +1708,7 @@ def cmd_tickets(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     config.save_project(raw, paths)
     print("\n".join(tickets.describe(root, cfg)))
-    agents = root / "AGENTS.md"
-    if agents.exists() and generator.BEGIN in agents.read_text(encoding="utf-8"):
+    if generator.has_block(root):
         generator.sync_project(root, cfg)
         print("AGENTS.md: the Lead's ticket rules are updated.")
     server = tickets.settings(cfg)["server"]
@@ -1800,42 +1773,39 @@ def cmd_board(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the zero-token gates on the current changes (against HEAD, or the task's start)."""
     from .core import snapshot
-    from .detectors import run_all
     from .detectors.base import build_context
     from .platforms.detect import unchecked
-    from .platforms.js import checks as js_checks
-    from .platforms.python import checks as python_checks
 
     h = flow.Harness.open(require_setup=False)
     task = h.store.active()
-    if task is not None and str(task.state) == "checking":
+    if task is not None and str(task.state) == "checking" and not args.base:
         return _print(flow.check_step(h), args.json)
-    head = snapshot.head(h.root)
-    base = (
-        task.base_tree
-        if task and task.base_tree
-        else (
-            snapshot.git(h.root, "rev-parse", f"{head}^{{tree}}").stdout.strip()
-            if head
-            else snapshot.EMPTY_TREE
-        )
-    )
+    if args.base:
+        try:
+            base = snapshot.tree_of(h.root, snapshot.fork_point(h.root, args.base))
+        except snapshot.GitError as exc:
+            print(exc)
+            return EXIT_FAIL
+    elif task and task.base_tree:
+        base = task.base_tree
+    else:
+        base = snapshot.tree_of(h.root, snapshot.head(h.root))
     tree = snapshot.write_tree(h.root)
     changed = [c.path for c in snapshot.changed_files(h.root, base, tree)]
     lines = [f"{len(changed)} changed file(s)."]
     ok = True
     ctx = build_context(h.root, base, tree)
     if not args.detectors_only:
-        for name, check in (("JavaScript", js_checks.check), ("Python", python_checks.check)):
-            result = check(h.root, ctx, h.cfg, timeout_s=20 * 60)
-            if result is not None:
-                lines.append(f"{name}: {result.summary()}")
-                ok = ok and result.status in ("PASS", "SKIPPED")
+        for name, result in flow.build_checks(ctx, h.cfg, 20 * 60):
+            lines.append(f"{name}: {result.summary()}")
+            ok = ok and result.status in ("PASS", "SKIPPED")
     if note := unchecked(c.path for c in ctx.changes if c.status != "D"):
         lines.append(note)
-    findings = run_all(h.root, base, tree, cfg=h.cfg) + js_checks.translations_parity(ctx)
-    from .core.report import findings_text
+    findings = flow.all_findings(ctx, h.cfg)
+    from .core.report import findings_text, github_lines
 
+    if args.format == "github":
+        print("\n".join(github_lines(findings)))
     lines.append("Findings:\n" + findings_text(findings, limit=40))
     ok = ok and not any(str(f.severity) == "critical" for f in findings)
     opens = changed and not args.detectors_only and h.cfg.get("browser", {}).get("smoke_launch")
@@ -1906,6 +1876,18 @@ def cmd_guard(args: argparse.Namespace) -> int:
     return scope.main(args.cli)
 
 
+def _remove_guards(global_cfg: dict[str, Any]) -> None:
+    from .providers import profiles as provider_profiles
+    from .rules import generator
+
+    for name in PROVIDERS:
+        if generator.uninstall_hook(name):
+            print(f"guard removed from {name}")
+        for pid, prof_dir in provider_profiles.profile_dirs(global_cfg, name):
+            if generator.uninstall_hook(name, config_dir=prof_dir):
+                print(f"guard removed from {name} ({pid})")
+
+
 def cmd_rules(args: argparse.Namespace) -> int:
     from .providers import profiles as provider_profiles
     from .rules import generator
@@ -1930,12 +1912,7 @@ def cmd_rules(args: argparse.Namespace) -> int:
         for name in generator.remove_project(root):
             print(f"removed the web-harness block from {name}")
     if args.hooks:
-        for name in ("claude", "codex", "agy"):
-            if generator.uninstall_hook(name):
-                print(f"guard removed from {name}")
-            for pid, prof_dir in provider_profiles.profile_dirs(global_cfg, name):
-                if generator.uninstall_hook(name, config_dir=prof_dir):
-                    print(f"guard removed from {name} ({pid})")
+        _remove_guards(global_cfg)
     return EXIT_OK
 
 
@@ -2057,15 +2034,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             shutil.rmtree(ProjectPaths(root).dir, ignore_errors=True)
             print("deleted .web-harness/")
     if args.hooks:
-        from .providers import profiles as provider_profiles
-
-        global_cfg = config.load_global()
-        for name in ("claude", "codex", "agy"):
-            if generator.uninstall_hook(name):
-                print(f"guard removed from {name}")
-            for pid, prof_dir in provider_profiles.profile_dirs(global_cfg, name):
-                if generator.uninstall_hook(name, config_dir=prof_dir):
-                    print(f"guard removed from {name} ({pid})")
+        _remove_guards(config.load_global())
     print("Done. To remove the program itself: pipx uninstall web-harness")
     return EXIT_OK
 
@@ -2452,7 +2421,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also make deliberate mistakes in the change, to see if the tests notice",
     )
-    check.add_argument("--json", action="store_true")
+    check.add_argument(
+        "--base", metavar="BRANCH", help="read everything since this branch, like origin/main"
+    )
+    shape = check.add_mutually_exclusive_group()
+    shape.add_argument("--json", action="store_true")
+    shape.add_argument(
+        "--format",
+        choices=["text", "github"],
+        default="text",
+        help="github: also write the findings on the lines of a pull request",
+    )
     check.set_defaults(func=cmd_check)
 
     task = sub.add_parser("task", help="the task flow (used by the Lead)")

@@ -4,7 +4,7 @@ The CLIs name MCP tools differently. Claude Code and Codex send `mcp__<server>__
 Antigravity sends `mcp_<server>_<tool>` for eager tools, and `call_mcp_tool` with the
 server and tool in its arguments for the rest; the hook turns that into the first form.
 
-For the servers in our catalog the guard knows each tool (mcp/catalog.py). For any other
+For the servers in our catalog the guard knows each tool (mcp_catalog.py). For any other
 server it reads the words of the tool's name, and when in doubt it does not count a tool
 as read-only.
 """
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.browser_session import BrowserSession, inside, origin
-from ..mcp.catalog import SERVERS, Server, find
+from ..mcp_catalog import SERVERS, Server, find
 
 READ_WORDS = frozenset(
     {

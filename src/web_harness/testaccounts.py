@@ -14,15 +14,13 @@ platforms/browser/login.py). See docs/browser-testing.md.
 from __future__ import annotations
 
 import contextlib
-import json
-import os
 import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import credstore
+from . import credstore, jsonfile
 from .core import browser_session
 from .paths import PROJECT_DIRNAME
 
@@ -52,19 +50,11 @@ def path(root: Path) -> Path:
 
 
 def _data(root: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return jsonfile.read_object(path(root))
 
 
 def _write(root: Path, data: dict[str, Any]) -> None:
-    target = path(root)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temporary, target)
+    jsonfile.write(path(root), data)
 
 
 def _accounts(data: dict[str, Any]) -> dict[str, Any]:

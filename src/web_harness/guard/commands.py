@@ -13,7 +13,6 @@ import math
 import os
 import re
 import shlex
-import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -195,7 +194,6 @@ class Segment:
 
 @dataclass
 class ParsedCommand:
-    raw: str
     segments: list[Segment]
     redirect_targets: list[str]
     all_words: list[str]
@@ -444,6 +442,8 @@ class _Reader:
         if inner in ("pwd", "git rev-parse --show-toplevel"):
             return _word(".")
         if re.fullmatch(r"mktemp(?: -[dqu]+)?", inner):
+            import tempfile  # here: most tool calls never need it
+
             return _word(tempfile.gettempdir().replace("\\", "/") + "/mktemp")
         if re.fullmatch(r"date(?: -u)? (['\"]?)\+(?:%[YmdHMSsNjFT]|[\d_:-])+\1", inner):
             return _word("0")
@@ -1092,7 +1092,6 @@ def parse(command: str) -> ParsedCommand:
     if any(getattr(w, "glob", False) and len(braces(w)) >= MAX_NAMES for w in words):
         reader._doubt("one of its patterns stands for too many files")
     return ParsedCommand(
-        command,
         reader.segments,
         reader.targets,
         words,

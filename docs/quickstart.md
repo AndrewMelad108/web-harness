@@ -71,6 +71,9 @@ Try the checks on your own changes, without any agent:
 web-harness check
 ```
 
+The same checks can run [on every pull request](ci.md#on-a-pull-request), and
+[each time Claude Code finishes](ci.md#when-claude-code-says-it-is-done).
+
 ## Your first tasks
 
 - **Small** ("fix the typo on the login page"): one agent changes it, the checks run, and

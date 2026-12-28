@@ -21,12 +21,11 @@ from typing import Any
 
 from ..config.schema import DEFAULT_GENERATED
 from ..core import snapshot
-from ..core.locks import LockBusy, file_lock
+from ..core.locks import LockBusy
 from ..detectors.base import DiffContext
 from ..guard.globs import matches
-from ..paths import global_state_dir
 from ..sources import SourceFile
-from .common import Paths, added_lines
+from .common import Paths, added_lines, build_lock
 from .js import checks as js_checks
 from .js import project as js_project
 from .mutants import Mutant, mutants
@@ -240,13 +239,12 @@ def measure(
     root: Path, tree: str, ctx: DiffContext, cfg: dict[str, Any], *, minutes: float
 ) -> Strength | None:
     """None when the change has no line to make a mistake in."""
-    lock = global_state_dir() / "locks" / "build.lock"
     result = Strength()
     start = time.monotonic()
     try:
         with (
             copy_of(root, tree) as copy,
-            file_lock(lock, f"test strength in {root.name}", timeout_s=30 * 60, poll_s=2),
+            build_lock(f"test strength in {root.name}"),
         ):
             found = _candidates(ctx, copy, cfg)
             if not found:

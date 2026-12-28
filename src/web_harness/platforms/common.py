@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import posixpath
 import re
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .. import proc
+from ..core.locks import file_lock
 from ..detectors.base import DiffContext
+from ..paths import global_state_dir
 from .results import Problem
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -48,6 +51,12 @@ class Paths:
         if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
             return path
         return posixpath.normpath(f"{base}/{path}") if base else posixpath.normpath(path)
+
+
+def build_lock(what: str, timeout_s: float = 30 * 60) -> AbstractContextManager[None]:
+    """One heavy job at a time on this computer: builds, tests, mutations."""
+    lock = global_state_dir() / "locks" / "build.lock"
+    return file_lock(lock, what, timeout_s=timeout_s, poll_s=2)
 
 
 def plain(text: str) -> str:

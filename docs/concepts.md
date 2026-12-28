@@ -124,8 +124,9 @@ An agent saying "all tests pass" counts for nothing; only receipts do.
 
 - the build checks of the platform (types, lint, formatting, related tests, and the
   production build when the change can break it),
-- the **detectors**, which read the diff: test tampering, web security, the line
-  between server and browser, data migrations, release impact, accessibility, the stack
+- the **detectors**, which read the diff: test tampering, unfinished work, packages the
+  project does not know, hidden text, wider permissions for agents, unsafe CI workflows,
+  code that is already in the project, web security, the line between server and browser, data migrations, release impact, accessibility, the stack
   lock (a second library for the same job), secrets, hardcoded UI text, design system
   colours, right-to-left layout, and missing translations,
 - the **architecture gate**: a new import that crosses a layer the wrong way, such as a

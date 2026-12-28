@@ -24,6 +24,13 @@ class TempHomeTestCase(unittest.TestCase):
         )
         no_node.start()
         self.addCleanup(no_node.stop)
+        # Nor Graphify and Claude Code's plugins: setup looks as on a computer without them.
+        self.no_uv = mock.patch("web_harness.codemap.install_argv", return_value=None)
+        self.no_uv.start()
+        self.addCleanup(self.no_uv.stop)
+        no_claude = mock.patch("web_harness.lsp.claude", return_value=None)
+        no_claude.start()
+        self.addCleanup(no_claude.stop)
 
     def tearDown(self) -> None:
         if self._old_home is None:

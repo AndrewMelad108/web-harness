@@ -5,10 +5,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import accounts, architecture, config, doctor
+from .. import mcp_catalog as catalog
 from ..config.schema import EFFICIENCY_MODES, PROVIDERS, ROLES
 from ..core import snapshot
 from ..core.tasks import TaskStore
-from ..mcp import catalog, client, connect, connections
+from ..mcp import client, connect, connections
 from ..paths import ProjectPaths
 from ..platforms.detect import detect
 from ..platforms.js.project import project_locales
@@ -326,10 +327,9 @@ def browse(raw: str = "") -> dict:
 
 
 def health(root: Path):
+    usage = REGISTRY["agy"].usage() or []
     return dict(
-        lines=[asdict(x) for x in doctor.global_checks() + doctor.project_checks(root)],
-        quotas=[
-            dict(label=b.label(), remaining=b.remaining) for b in REGISTRY["agy"].usage() or []
-        ],
+        lines=[asdict(x) for x in doctor.global_checks(usage) + doctor.project_checks(root)],
+        quotas=[dict(label=b.label(), remaining=b.remaining) for b in usage],
         cooldowns=list(Health().entries()),
     )

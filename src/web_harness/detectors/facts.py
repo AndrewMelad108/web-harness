@@ -5,6 +5,7 @@ right-to-left language."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -39,11 +40,18 @@ class Facts:
                 return change.new_text or ""
         return self.ctx.base_text(path) or ""
 
+    def texts(self, paths: list[str]) -> Iterator[tuple[str, str]]:
+        """The same for many files, read together."""
+        changed = {c.path for c in self.ctx.changes}
+        yield from ((p, self.text(p)) for p in paths if p in changed)
+        same = [p for p in paths if p not in changed]
+        yield from self.ctx.base_texts(same)
+
     @cached_property
     def manifests(self) -> str:
         """Every package.json, joined."""
         found = [p for p in self.files if p.rsplit("/", 1)[-1] == "package.json"]
-        return "\n".join(self.text(p) for p in found[:40])
+        return "\n".join(text for _, text in self.texts(found[:40]))
 
     @cached_property
     def locales(self) -> set[str]:

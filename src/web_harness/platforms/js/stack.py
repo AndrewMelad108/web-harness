@@ -194,7 +194,7 @@ def describe(root: Path, project: JsProject, sources: Sources) -> list[str]:
             f"- Translations{using}: JSON files in {folder} ({', '.join(locales)}). A new "
             "string goes in every language [detected]"
         )
-    if design := design_system(root, project):
+    if design := design_system(project):
         lines.append(f"- Design system: {design} [detected]")
     tests = [f for f in sources.files(".ts", ".tsx", ".js", ".jsx") if f.is_test]
     if tests:
@@ -202,7 +202,7 @@ def describe(root: Path, project: JsProject, sources: Sources) -> list[str]:
     return lines
 
 
-def design_system(root: Path, project: JsProject) -> str:
+def design_system(project: JsProject) -> str:
     """Where the project's own UI pieces and tokens are, "" when there are none."""
     found = []
     for package in project.packages:

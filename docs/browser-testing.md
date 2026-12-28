@@ -49,7 +49,8 @@ After the checks pass, in a task or with `web-harness check`, the harness starts
 - a hydration mismatch (React, Vue, Svelte).
 
 These fail the checks, and the Implementer gets the text of the error. Content wider than
-a phone screen is only noted. With `browser.accessibility = true` it also runs axe-core on
+a phone screen, and a page that jumps while it loads (a layout shift, CLS, above 0.25), are
+only noted. With `browser.accessibility = true` it also runs axe-core on
 each page, if the project already has it in `node_modules`, and notes what it finds.
 
 ## Preview: you try it

@@ -207,6 +207,9 @@ DEFAULT_PROJECT: dict[str, Any] = {
         # Call every new or changed endpoint without a login and as another user.
         "access": True,
         "access_public": [],  # addresses open on purpose, like "/api/shops/*"
+        # Work outside a task: when Claude Code says it is done, the detectors read the
+        # change, and critical findings go back to it once.
+        "on_stop": False,
     },
     "web": {
         # The app a browser test opens. Empty values are found by themselves.
@@ -323,8 +326,9 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     minutes = checks.get("mutation_minutes", 3)
     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
         problems.append("checks.mutation_minutes must be a whole number from 1 to 60")
-    if not isinstance(checks.get("access", True), bool):
-        problems.append("checks.access must be true or false")
+    for key in ("access", "on_stop"):
+        if not isinstance(checks.get(key, False), bool):
+            problems.append(f"checks.{key} must be true or false")
     public = checks.get("access_public", [])
     if not isinstance(public, list) or not all(isinstance(item, str) for item in public):
         problems.append("checks.access_public must be a list of texts")

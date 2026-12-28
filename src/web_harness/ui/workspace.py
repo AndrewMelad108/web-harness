@@ -45,7 +45,7 @@ def summary(entry, busy):
     return {**entry, "status": status, "configured": paths.config.exists()}
 
 
-def roles(h, task, runs, busy, working):
+def roles(h, task, busy, working):
     names = ["lead", "planner", "implementer", "gates", "qa"]
     if h.cfg["browser"]["tester"] in ("agent", "both") or (
         task
@@ -292,7 +292,7 @@ def state(h, chat):
         task=None,
         spend=spending,
         working=working,
-        roles=list(roles(h, task, spending["runs"], chat.busy, working)),
+        roles=list(roles(h, task, chat.busy, working)),
         approvals=[asdict(r) for r in approvals.Approvals(h.paths.approvals).pending()],
         messages=chat.history()["messages"],
         busy=chat.busy,

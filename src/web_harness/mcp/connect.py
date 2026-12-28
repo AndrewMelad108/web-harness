@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import accounts, config, credstore
+from .. import mcp_catalog as catalog
 from ..config import toml_io
 from ..config.schema import PROVIDERS, deep_merge
 from ..core.tasks import TaskStore
@@ -31,7 +32,6 @@ from . import (
     FILES,
     McpError,
     apply,
-    catalog,
     client,
     connections,
     lookup,
@@ -141,9 +141,27 @@ def _all_families(
     return families
 
 
+def _in_family(
+    saved: dict[str, connections.Connection], family: str
+) -> list[connections.Connection]:
+    return [c for c in saved.values() if family_of(c.name, c.url) == family]
+
+
+def _use_tags(name: str, managed: dict[str, list[str]], yours: dict[str, list[str]]) -> list[str]:
+    """Which CLIs have it, and who put it there."""
+    if name in managed:
+        return [f"active in {', '.join(managed[name])}"]
+    if name in yours:
+        return [f"yours in {', '.join(yours[name])}"]
+    return []
+
+
+def _kind(family: str) -> tuple[str, str]:
+    return ("github" if family == "github" else "service", family)
+
+
 def resolve_service(
     query: str,
-    global_cfg: dict[str, Any] | None = None,
     root: Path | None = None,
 ) -> tuple[str, str] | None:
     """Resolve a user word to ('provider', p), ('github', 'github'), or ('service', family)."""
@@ -157,30 +175,30 @@ def resolve_service(
     if low in FAMILY_ALIASES:
         return ("service", FAMILY_ALIASES[low])
 
-    gcfg = config.load_global() if global_cfg is None else global_cfg
+    gcfg = config.load_global()
     saved = connections.load(gcfg)
     for name, conn in saved.items():
         if name.lower() == low:
             fam = family_of(name, conn.url)
-            return ("github", "github") if fam == "github" else ("service", fam)
+            return _kind(fam)
     for name, conn in saved.items():
         fam = family_of(name, conn.url)
         if fam == low:
-            return ("github", "github") if fam == "github" else ("service", fam)
+            return _kind(fam)
     if root is not None:
         _, _, _, _, providers = _project_context(root)
         fams = _all_families(gcfg, root, providers)
         if low in fams:
-            return ("github", "github") if low == "github" else ("service", low)
+            return ("service", low)
         for fam, names in fams.items():
             if any(n.lower() == low for n in names):
-                return ("github", "github") if fam == "github" else ("service", fam)
+                return _kind(fam)
     if low in KNOWN_FAMILIES:
         return ("service", low)
     srv = catalog.find(low)
     if srv is not None:
         fam = family_of(srv.name, srv.url)
-        return ("github", "github") if fam == "github" else ("service", fam)
+        return _kind(fam)
     return None
 
 
@@ -237,15 +255,14 @@ def _match_variant(family: str, target: str, candidates: list[str]) -> tuple[str
     return None, []
 
 
-def _ensure_not_running(root: Path, say: Callable[[str], None]) -> tuple[bool, str | None]:
+def _ensure_not_running(root: Path, say: Callable[[str], None]) -> bool:
     task_id, running = provider_manage._active_task_state(root)
     if running:
         say(
             f"The team is actively running on task {task_id}. Wait for it to finish before "
             "changing project connections."
         )
-        return False, task_id
-    return True, task_id
+    return not running
 
 
 def _sync_tickets_and_rules(
@@ -280,10 +297,7 @@ def _sync_tickets_and_rules(
             say("✓ Cleared tickets.server (no longer attached)")
             updated_tickets = True
     cfg = config.effective(global_cfg, raw)
-    agents = root / "AGENTS.md"
-    if updated_tickets or (
-        agents.exists() and generator.BEGIN in agents.read_text(encoding="utf-8")
-    ):
+    if updated_tickets or generator.has_block(root):
         generator.sync_project(root, cfg)
 
 
@@ -397,7 +411,7 @@ def service_status_lines(family: str, root: Path | None) -> list[str]:
     ours, yours = _active_in_family(family, saved, managed_map, user_map)
     active_all = set(ours) | set(yours)
 
-    family_saved = [conn for conn in saved.values() if family_of(conn.name, conn.url) == family]
+    family_saved = _in_family(saved, family)
     cat_server = catalog.find(family)
 
     lines = [f"{family} connections ({len(family_saved)} saved):"]
@@ -408,11 +422,7 @@ def service_status_lines(family: str, root: Path | None) -> list[str]:
         missing = connections.missing_secrets(conn)
         mark = "✗" if missing else ("✓" if is_on else "•")
         desc = conn.about or conn.shown()
-        tags = []
-        if conn.name in managed_map:
-            tags.append(f"active in {', '.join(managed_map[conn.name])}")
-        elif conn.name in user_map:
-            tags.append(f"yours in {', '.join(user_map[conn.name])}")
+        tags = _use_tags(conn.name, managed_map, user_map)
         if missing:
             tags.append(f"missing secrets: {', '.join(missing)}")
         tag_str = f" [{'; '.join(tags)}]" if tags else ""
@@ -421,11 +431,7 @@ def service_status_lines(family: str, root: Path | None) -> list[str]:
     if cat_server is not None and cat_server.name not in saved:
         is_on = cat_server.name in active_all
         mark = "✓" if is_on else "•"
-        tags = []
-        if cat_server.name in managed_map:
-            tags.append(f"active in {', '.join(managed_map[cat_server.name])}")
-        elif cat_server.name in user_map:
-            tags.append(f"yours in {', '.join(user_map[cat_server.name])}")
+        tags = _use_tags(cat_server.name, managed_map, user_map)
         tags.append("built-in catalog")
         lines.append(f"  {mark} {cat_server.name}: {cat_server.about} [{'; '.join(tags)}]")
 
@@ -453,7 +459,7 @@ def github_status_lines(root: Path | None) -> list[str]:
     managed_map, user_map = _project_servers(root, providers)
     ours_mcp, yours_mcp = _active_in_family("github", saved_conns, managed_map, user_map)
     active_mcp = set(ours_mcp) | set(yours_mcp)
-    gh_mcps = [c for c in saved_conns.values() if family_of(c.name, c.url) == "github"]
+    gh_mcps = _in_family(saved_conns, "github")
 
     lines = [f"GitHub git accounts ({len(git_accounts)} saved):"]
     if not git_accounts:
@@ -470,11 +476,7 @@ def github_status_lines(root: Path | None) -> list[str]:
     for conn in gh_mcps:
         is_on = conn.name in active_mcp
         mark = "✓" if is_on else "•"
-        tags = []
-        if conn.name in managed_map:
-            tags.append(f"active in {', '.join(managed_map[conn.name])}")
-        elif conn.name in user_map:
-            tags.append(f"yours in {', '.join(user_map[conn.name])}")
+        tags = _use_tags(conn.name, managed_map, user_map)
         tag_str = f" [{'; '.join(tags)}]" if tags else ""
         lines.append(f"  {mark} {conn.name}: {conn.about or conn.shown()}{tag_str}")
 
@@ -509,7 +511,7 @@ def apply_service_switch(
     if not has_project:
         say("Run `web-harness setup project` in this project first.")
         return False
-    ok_run, _ = _ensure_not_running(root, say)
+    ok_run = _ensure_not_running(root, say)
     if not ok_run:
         return False
 
@@ -517,7 +519,7 @@ def apply_service_switch(
     managed_map, user_map = _project_servers(root, providers)
     ours, yours = _active_in_family(family, saved, managed_map, user_map)
 
-    family_saved = [c.name for c in saved.values() if family_of(c.name, c.url) == family]
+    family_saved = [c.name for c in _in_family(saved, family)]
     cat_server = catalog.find(family)
     candidates = list(family_saved)
     if cat_server is not None and cat_server.name not in candidates:
@@ -617,7 +619,7 @@ def _matching_github_mcp(
     account: accounts.Account, saved: dict[str, connections.Connection]
 ) -> str | None:
     """Find a uniquely matching GitHub MCP connection for a GitHub Account."""
-    gh_conns = [c.name for c in saved.values() if family_of(c.name, c.url) == "github"]
+    gh_conns = [c.name for c in _in_family(saved, "github")]
     if not gh_conns:
         return None
     login_low = account.login.lower()
@@ -635,7 +637,6 @@ def apply_github_switch(
     target: str,
     *,
     root: Path | None,
-    include_mcp: bool = True,
     say: Callable[[str], None] = print,
 ) -> bool:
     """Switch a project's GitHub Git account (and matching GitHub MCP) or GitHub MCP only."""
@@ -645,7 +646,7 @@ def apply_github_switch(
     global_cfg, _, _, has_project, _ = _project_context(root)
     git_accounts = accounts.load(global_cfg)
     saved_conns = connections.load(global_cfg)
-    gh_mcps = [c.name for c in saved_conns.values() if family_of(c.name, c.url) == "github"]
+    gh_mcps = [c.name for c in _in_family(saved_conns, "github")]
     low = target.strip().lower()
 
     if low == "off":
@@ -694,7 +695,7 @@ def apply_github_switch(
             say(f"✓ This project commits as {chosen_account.name} <{chosen_account.email}>.")
 
     mcp_ok = True
-    if include_mcp and has_project and chosen_account is not None:
+    if has_project and chosen_account is not None:
         paired = _matching_github_mcp(chosen_account, saved_conns)
         if paired is not None:
             mcp_ok = apply_service_switch("github", paired, root=root, say=say)
@@ -784,10 +785,6 @@ def _add_connection_flow(
             conn = connections.Connection(
                 name, "http", url=url, headers=tuple(headers), about=about
             )
-            raw_secrets = {
-                **connections.secret_fields(conn),
-                **{f: dict(conn.fields())[f] for f in forced if dict(conn.fields()).get(f)},
-            }
         else:
             cmd_line = p.text("Command to run (e.g. npx -y @org/mcp-server)", "").strip()
             if not cmd_line:
@@ -811,10 +808,11 @@ def _add_connection_flow(
                 env=tuple(env_pairs),
                 about=about,
             )
-            raw_secrets = {
-                **connections.secret_fields(conn),
-                **{f: dict(conn.fields())[f] for f in forced if dict(conn.fields()).get(f)},
-            }
+        fields = dict(conn.fields())
+        raw_secrets = {
+            **connections.secret_fields(conn),
+            **{name: fields[name] for name in forced if fields.get(name)},
+        }
 
     if name in have or catalog.find(name) is not None:
         p.say(f"Not saved: {name} already exists.")
@@ -849,7 +847,7 @@ def _add_connection_flow(
 def _remove_connection_flow(family: str, p: Prompter, root: Path | None) -> None:
     global_cfg, _, _, has_project, providers = _project_context(root)
     saved = connections.load(global_cfg)
-    items = [c for c in saved.values() if family_of(c.name, c.url) == family]
+    items = _in_family(saved, family)
     if not items:
         return
     labels = {f"{c.name} ({c.about or c.shown()})": c.name for c in items}
@@ -897,7 +895,7 @@ def _add_github_account_flow(p: Prompter, root: Path | None) -> None:
     config.save_global(updated)
     p.say(f"✓ {'Updated' if aid in existing else 'Saved'} GitHub account {acc.label()}")
     if root is not None and p.confirm(f"Use {aid} in this project ({root.name}) now?", True):
-        apply_github_switch(aid, root=root, include_mcp=True, say=p.say)
+        apply_github_switch(aid, root=root, say=p.say)
 
 
 def manage_service(
@@ -919,7 +917,7 @@ def manage_service(
         ours, yours = _active_in_family(family, saved, managed_map, user_map)
         active = set(ours) | set(yours)
 
-        family_saved = [c for c in saved.values() if family_of(c.name, c.url) == family]
+        family_saved = _in_family(saved, family)
         cat_server = catalog.find(family)
         candidates = [c.name for c in family_saved]
         if cat_server is not None and cat_server.name not in candidates:
@@ -1000,7 +998,7 @@ def manage_github(
         global_cfg, _, _, has_project, providers = _project_context(root)
         git_accounts = accounts.load(global_cfg)
         saved_conns = connections.load(global_cfg)
-        gh_mcps = [c for c in saved_conns.values() if family_of(c.name, c.url) == "github"]
+        gh_mcps = _in_family(saved_conns, "github")
         managed_map, _ = _project_servers(root, providers)
         ours_mcp, _ = _active_in_family("github", saved_conns, managed_map, {})
 
@@ -1032,7 +1030,7 @@ def manage_github(
             sys_default = "None (computer's own git name and email)"
             pick = p.choose(f"Which GitHub account should {root.name} use?", [*labels, sys_default])
             target = "none" if pick == sys_default else labels[pick]
-            apply_github_switch(target, root=root, include_mcp=True, say=p.say)
+            apply_github_switch(target, root=root, say=p.say)
         elif choice == switch_mcp and root is not None:
             labels = {f"{c.name} ({c.about or c.shown()})": c.name for c in gh_mcps}
             turn_off = "Off (remove GitHub MCP from this project)"

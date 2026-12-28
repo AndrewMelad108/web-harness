@@ -71,6 +71,7 @@ class Server:
         return (self.name, *self.aliases)
 
 
+# Written out, not imported: the guard reads this file before every tool call.
 WEB = ("next", "react", "vue", "svelte", "angular", "node", "python", "web")
 UI = ("next", "react", "vue", "svelte", "angular", "python", "web")
 JS = ("next", "react", "vue", "svelte", "angular", "node")

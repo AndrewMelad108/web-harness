@@ -121,7 +121,6 @@ def port_free(port: int) -> bool:
 class Browser:
     endpoint: str
     version: str  # "Chrome/143.0.1"
-    process: subprocess.Popen[bytes]
 
     @property
     def label(self) -> str:
@@ -180,7 +179,7 @@ def _ready(process: subprocess.Popen[bytes], profile: Path, port: int) -> Browse
             endpoint = f"http://127.0.0.1:{number}"
             with contextlib.suppress(OSError, ValueError):
                 version = str(get_json(endpoint, "/json/version", 2).get("Browser", "Chrome"))
-                return Browser(endpoint, version, process)
+                return Browser(endpoint, version)
         time.sleep(0.1)
     raise CdpError(f"the browser did not start in {START_S} s")
 

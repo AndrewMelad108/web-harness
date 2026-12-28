@@ -163,6 +163,23 @@ class CliTests(TempHomeTestCase):
         self.assertEqual(code, 1)
         self.assertIn("blank page", out)
 
+    def test_check_reads_a_whole_branch_for_a_pull_request(self) -> None:
+        git(self.root, "checkout", "-q", "-b", "work")
+        (self.root / "a, b.ts").write_text("eval(x);\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "work")
+        self.assertEqual(0, self.run_cli("check", "--detectors-only")[0])
+        arguments = ("check", "--detectors-only", "--base", "main", "--format", "github")
+        code, out, _ = self.run_cli(*arguments)
+        self.assertEqual(1, code)
+        self.assertIn(
+            "::error file=a%2C b.ts,line=1,title=web-harness web-security::Text is run as code.%0A",
+            out,
+        )
+        code, out, _ = self.run_cli("check", "--base", "nothing")
+        self.assertEqual(1, code)
+        self.assertIn("fetch-depth: 0", out)
+
     def test_check_measures_the_tests_when_asked(self) -> None:
         self.set_up_project()
         (self.root / "notes.txt").write_text("hello\n", encoding="utf-8")

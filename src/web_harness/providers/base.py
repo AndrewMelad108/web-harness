@@ -58,7 +58,6 @@ class AgentResult:
     error: ErrorKind | None = None
     error_message: str = ""
     retry_at: datetime | None = None
-    exit_code: int = 0
     denials: list[Any] = field(default_factory=list)  # actions the CLI refused
 
 
@@ -122,11 +121,9 @@ class Provider(ABC):
                 duration_s=result.duration_s,
                 error=ErrorKind.TIMEOUT,
                 error_message=f"No answer after {int(call.timeout_s // 60)} minutes.",
-                exit_code=result.returncode,
             )
         out = self.parse(call, result)
         out.duration_s = result.duration_s
-        out.exit_code = result.returncode
         if out.ok and call.schema is not None:
             problems = validate_json(out.data, call.schema) if out.data is not None else ["empty"]
             if problems:

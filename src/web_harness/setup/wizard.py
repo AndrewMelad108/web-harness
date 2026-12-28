@@ -462,7 +462,7 @@ def _architecture(p: Prompter, root: Path, cfg: dict[str, Any], platforms: list[
         table[platform] = ask_architecture(p, report, table.get(platform))
 
 
-def _javascript(p: Prompter, root: Path, cfg: dict[str, Any]) -> list[str]:
+def _javascript(p: Prompter, root: Path) -> list[str]:
     """Which JavaScript tools the checks use, and the translations the app already has.
     Returns the linters."""
     project = js_project.load(root)
@@ -657,6 +657,22 @@ def _mcp(p: Prompter, root: Path, cfg: dict[str, Any]) -> None:
     _own_servers(p, root, providers)
 
 
+def _add_servers(
+    p: Prompter, root: Path, servers: list[mcp.Server], providers: list[str], later: str
+) -> bool:
+    """Add them for every allowed CLI, and say where. False: skipped, with the reason."""
+    try:
+        changes = mcp.plan(root, servers, [], providers)
+    except mcp.McpError as exc:
+        p.say(f"Skipped: {exc} {later}")
+        return False
+    mcp.apply(root, changes)
+    for change in changes:
+        if change.added:
+            p.say(f"  {change.rel}: added {', '.join(change.added)}")
+    return True
+
+
 def _own_servers(p: Prompter, root: Path, providers: list[str]) -> None:
     """Offer your connections; none is on by default: each project chooses."""
     own = mcp.user_connections()
@@ -669,15 +685,8 @@ def _own_servers(p: Prompter, root: Path, providers: list[str]) -> None:
     )
     if not picked:
         return
-    try:
-        changes = mcp.plan(root, [own[name].server() for name in picked], [], providers)
-    except mcp.McpError as exc:
-        p.say(f"Skipped: {exc} Later: web-harness mcp add <name>")
-        return
-    mcp.apply(root, changes)
-    for change in changes:
-        if change.added:
-            p.say(f"  {change.rel}: added {', '.join(change.added)}")
+    servers = [own[name].server() for name in picked]
+    _add_servers(p, root, servers, providers, "Later: web-harness mcp add <name>")
 
 
 def _catalog_servers(p: Prompter, root: Path, cfg: dict[str, Any], providers: list[str]) -> None:
@@ -691,15 +700,7 @@ def _catalog_servers(p: Prompter, root: Path, cfg: dict[str, Any], providers: li
     if not p.confirm(f"Add them for {', '.join(providers)}? Browsers still ask you first.", True):
         p.say(later)
         return
-    try:
-        changes = mcp.plan(root, offered, [], providers)
-    except mcp.McpError as exc:
-        p.say(f"Skipped: {exc} {later}")
-        return
-    mcp.apply(root, changes)
-    for change in changes:
-        if change.added:
-            p.say(f"  {change.rel}: added {', '.join(change.added)}")
+    _add_servers(p, root, offered, providers, later)
 
 
 def _test_accounts(p: Prompter, root: Path) -> None:
@@ -805,12 +806,7 @@ def _project_profiles(p: Prompter, cfg: dict[str, Any], global_cfg: dict[str, An
                     f"  Note: {provider} profile {prof.id} is not signed in yet. "
                     f"Run: {provider_profiles.login_hint(provider, prof.dir)}"
                 )
-            elif (
-                status.logged_in is True
-                and prof.email
-                and status.email
-                and prof.email.lower() != status.email.lower()
-            ):
+            elif status.is_other(prof.email):
                 p.say(
                     f"  Note: {provider} is currently signed in as {status.email}, while "
                     f"profile {prof.id} expects {prof.email}. "
@@ -851,16 +847,7 @@ def _ticket_server(
     if not p.confirm(f"Add it for {', '.join(providers)}? Each change to a ticket asks you.", True):
         p.say(later)
         return pick
-    try:
-        changes = mcp.plan(root, [server], [], providers)
-    except mcp.McpError as exc:
-        p.say(f"Skipped: {exc} {later}")
-        return pick
-    mcp.apply(root, changes)
-    for change in changes:
-        if change.added:
-            p.say(f"  {change.rel}: added {', '.join(change.added)}")
-    if hint := mcp.sign_in_hint(server):
+    if _add_servers(p, root, [server], providers, later) and (hint := mcp.sign_in_hint(server)):
         p.say(hint)
     return pick
 
@@ -938,7 +925,7 @@ def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
         cfg["project"].get("backend_env", "staging"),
     )
     done = list(DEFAULT_DONE)
-    linters = _javascript(p, root, cfg) + _python(p, root, cfg)
+    linters = _javascript(p, root) + _python(p, root, cfg)
     if linters and not p.confirm(f"Run {' and '.join(linters)} in the checks?", True):
         done.remove("lint")
     cfg["checks"]["definition_of_done"] = done

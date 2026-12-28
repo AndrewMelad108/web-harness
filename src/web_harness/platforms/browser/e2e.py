@@ -52,7 +52,6 @@ class SuiteRun:
     status: str  # PASS | FAIL | SKIPPED | ENVIRONMENT
     message: str
     specs: list[SpecResult] = field(default_factory=list)
-    tail: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -181,7 +180,7 @@ def run_suite(
     text = testaccounts.scrub_text(tail(out, 30), hidden)
     if out.timed_out:
         late = f"The {title} tests did not finish in {timeout_s // 60:.0f} min."
-        return SuiteRun("ENVIRONMENT", late, tail=text)
+        return SuiteRun("ENVIRONMENT", late)
     results = parse_report(data)
     if owner.e2e == "cypress":  # its exit code is the number of failed tests
         status = "PASS" if out.ok else "FAIL"
@@ -193,15 +192,14 @@ def run_suite(
         why = plain(str(errors[0].get("message", ""))) if errors else text
         why = testaccounts.scrub_text(why, hidden).strip()
         if out.ok:
-            return SuiteRun("SKIPPED", f"{title} ran no test.", tail=text)
-        return SuiteRun("ENVIRONMENT", f"The {title} tests could not run: {why[:300]}", tail=text)
+            return SuiteRun("SKIPPED", f"{title} ran no test.")
+        return SuiteRun("ENVIRONMENT", f"The {title} tests could not run: {why[:300]}")
     failed = [r for r in results if r.status == "FAIL"]
     if failed and all("Executable doesn't exist" in r.message for r in failed):
         return SuiteRun(
             "ENVIRONMENT",
             "The Playwright tests did not run: its browser is not installed. Run in "
             f"{owner.rel or 'the project'}: npx playwright install chromium",
-            tail=text,
         )
     note = f" (logged in as test account {used})" if used else ""
     if failed:
@@ -211,10 +209,9 @@ def run_suite(
             f"Regression: {len(failed)} of {len(results)} {title} test(s) failed{note}. "
             f"First: {first.name}: {first.message or 'failed'}",
             results,
-            text,
         )
     message = f"Regression: all {len(results)} {title} test(s) passed{note}."
-    return SuiteRun("PASS", message, results, text)
+    return SuiteRun("PASS", message, results)
 
 
 # ---- tests the tester proposes -------------------------------------------------------------

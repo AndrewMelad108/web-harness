@@ -47,12 +47,18 @@ change.
 
 - **Web security**: SQL built from text, `|safe` and `mark_safe`, `csrf_exempt`, `AllowAny`,
   `fields = "__all__"`, `shell=True`, `pickle` and `yaml.load`, `verify=False`,
-  `DEBUG = True`.
+  `DEBUG = True`, a file path or an address taken from the request, tokens made with `random`,
+  a login token whose signature is not checked.
 - **Migrations**: a model without its migration (Django, and SQLAlchemy with Alembic), an
   edited old migration, one that drops data, a required column with no default, an index
   that blocks writes on a big table.
 - **Architecture**: a service that imports the web layer, a view that runs SQL by itself.
   See [the architecture gate](../architecture-profiles.md#the-architecture-gate).
+- **Unfinished work**: a comment where the rest of the code was, `breakpoint()`,
+  `NotImplementedError` outside a base class, "in production you would...".
+- **Unknown packages**: an import that no requirements file or `pyproject.toml` explains. It is
+  a warning, because a Python package and its module can have different names.
+- **Repeated code**: a new block of ten or more lines that another file already has.
 - **Release**: new packages, dependencies changed without the lock file, a new environment
   variable.
 

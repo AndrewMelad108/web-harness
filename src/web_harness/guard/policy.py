@@ -9,16 +9,16 @@ from __future__ import annotations
 import glob
 import os
 import re
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from ..codemap import LOOKUPS as MAP_LOOKUPS
 from ..config.schema import DEFAULT_GENERATED, DEFAULT_PROTECTED, DEFAULT_SECRETS
 from ..core import browser_session
-from ..mcp.catalog import HARNESS, TESTER_SERVERS
+from ..map_lookups import LOOKUPS as MAP_LOOKUPS
+from ..mcp_catalog import HARNESS, TESTER_SERVERS
 from ..paths import PROJECT_DIRNAME
 from . import mcp_rules, outside
 from .commands import NOWHERE, UNKNOWN, Segment, Word, braces, is_interpreter, options, parse, part
@@ -151,6 +151,10 @@ IN_PLACE = {
     "gawk": "FvfieE",
 }  # fmt: skip
 REMOVERS = {"rm", "unlink", "shred"}
+DISK_TOOLS = frozenset(
+    {"mkfs", "diskutil", "fdisk", "format", "sfdisk", "cfdisk", "gdisk", "sgdisk", "parted",
+     "wipefs", "mkswap", "blkdiscard"}
+)  # fmt: skip
 CURL_VALUES = "AbcCdDeEFhHKmoPQrtTuUwxXyYz"
 WGET_VALUES = "aADeiIlooOPQRtTUwXB"
 # Long options (or the start of them) with which curl and wget send something.
@@ -198,10 +202,17 @@ MAP_ASK = {
 # Graphify commands that only read its map; the others change its setup, write files, or
 # can send files to an AI service.
 GRAPHIFY_READ = frozenset({*MAP_LOOKUPS, "god-nodes", "cycles", "help"})
-# The harness's own options that take a value, so that the value is not read as an action.
+# Every `web-harness <command>`; a test compares it with the CLI. Another word is a service.
+HARNESS_COMMANDS = frozenset(
+    {"", "setup", "doctor", "detect", "scan", "architecture", "arch", "models", "skills", "mcp",
+     "account", "profiles", "providers", "claude", "codex", "agy", "connect", "ui", "connections",
+     "tickets", "board", "test-accounts", "test-account", "e2e", "preview", "metrics", "scenarios",
+     "problems", "lessons", "eval", "map", "lsp", "check", "task", "approve", "guard", "rules",
+     "config", "debug", "coexist", "uninstall", "git-credential"}
+)  # fmt: skip
 HARNESS_VALUES = frozenset(
-    {"--about", "--budget", "--by", "--card", "--column", "--custom", "--days", "--depth",
-     "--dir", "--email", "--env", "--from", "--header", "--host", "--key", "--language",
+    {"--about", "--base", "--budget", "--by", "--card", "--column", "--custom", "--days", "--depth",
+     "--dir", "--email", "--env", "--format", "--from", "--header", "--host", "--key", "--language",
      "--last", "--login", "--message", "--name", "--native", "--note", "--notes", "--on-dirty",
      "--out", "--port", "--pr", "--profile", "--provider", "--reason", "--repeat", "--request",
      "--run", "--scope", "--secret-env", "--server", "--setup", "--size", "--ssh-key", "--task",
@@ -306,7 +317,6 @@ class Policy:
         self.protected = list(paths.get("protected", DEFAULT_PROTECTED))
         self.generated = list(paths.get("generated", DEFAULT_GENERATED))
         self.home = Path.home().resolve()
-        self.temp = Path(tempfile.gettempdir()).resolve()
         self.folder = folder.resolve() if folder else self.root  # where commands start
         connections = cfg.get("connections", {})
         self.connections = list(connections) if isinstance(connections, dict) else []
@@ -316,6 +326,20 @@ class Policy:
             # Changes to tickets ask, whoever added the server. Claude Code writes a name
             # like "my.tracker" as "my_tracker" in its tool names.
             self.connections += [server, re.sub(r"[^A-Za-z0-9_-]", "_", server)]
+
+    @cached_property
+    def temp(self) -> Path:
+        import tempfile  # here: most tool calls never need it
+
+        return Path(tempfile.gettempdir()).resolve()
+
+    @cached_property
+    def packages(self) -> list[Any]:
+        """The project's JavaScript packages, read once per tool call."""
+        from ..platforms.js import project as js_project
+
+        project = js_project.load(self.root)
+        return project.packages if project else []
 
     # ---- paths -------------------------------------------------------------------------
 
@@ -349,19 +373,27 @@ class Policy:
         absolute = self._absolute(path)
         return absolute == self.temp or self.temp in absolute.parents
 
-    def check_read(self, path: str) -> Decision:
+    def _secret(self, path: str) -> str | None:
+        """Why this path is a secret that no agent reads, or None."""
         rel = self.relative(path)
         if rel is None:
             if (rule := self._home_secret(path)) is not None:
-                return _deny(f"{path} holds credentials ({rule}). Agents never read secrets.")
+                return f"{path} holds credentials ({rule}). Agents never read secrets."
             if re.match(r"^(?:[A-Za-z]:)?/proc/(?:.+/)?environ$", normalize(path)):
-                return _deny(f"{path} shows a program's secrets. Agents never read secrets.")
-            return ALLOW
+                return f"{path} shows a program's secrets. Agents never read secrets."
+            return None
         rule = secret_rule(rel, self.secrets) or matches(rel + "/", self.secrets)
         if rule is not None:
-            return _deny(f"{rel} is a secret file ({rule}). Agents never read secrets.")
+            return f"{rel} is a secret file ({rule}). Agents never read secrets."
+        return None
+
+    def check_read(self, path: str) -> Decision:
+        if (reason := self._secret(path)) is not None:
+            return _deny(reason)
+        rel = self.relative(path)
         if (
-            self.role in SUBAGENT_ROLES
+            rel is not None
+            and self.role in SUBAGENT_ROLES
             and rel.startswith(f"{PROJECT_DIRNAME}/")
             and not rel.startswith(f"{PROJECT_DIRNAME}/runs/")
         ):
@@ -477,9 +509,8 @@ class Policy:
                 part.glob = getattr(word, "glob", False)
                 for folder in folders:
                     for name in self._names(folder, part):
-                        read = self.check_read(name)
-                        if read.verdict == Verdict.DENY and "never read secrets" in read.reason:
-                            return _deny(f"The command touches a secret: {read.reason}")
+                        if (reason := self._secret(name)) is not None:
+                            return _deny(f"The command touches a secret: {reason}")
         return None
 
     def _writes(self, word: str, folders: list[Path], lost: bool, raw: str) -> list[Decision]:
@@ -522,10 +553,11 @@ class Policy:
         if program in IN_PLACE:
             found, others = options(args, IN_PLACE[program])
             names = {name for name, _ in found}
-            inplace = any(_long(name, "--in-place") for name in names)
             if program in ("awk", "gawk"):
                 inplace = any(value == "inplace" for _, value in found)
-            if not inplace and "-i" not in names or program in ("awk", "gawk") and not inplace:
+            else:
+                inplace = "-i" in names or any(_long(name, "--in-place") for name in names)
+            if not inplace:
                 return []
             scripted = names & {"-e", "-E", "-f"} or any(
                 _long(name, "--expression", "--file") for name in names
@@ -584,14 +616,10 @@ class Policy:
         if program in ("yarn", "pnpm", "bun"):  # `pnpm vercel` runs vercel
             name = outside.script_name(program, args)
             words = outside.manager_words(args)
-            if words and words[0] == name and not outside.scripts_named(self.root, name):
+            if words and words[0] == name and not outside.scripts_named(self.packages, name):
                 program, args = name.lower(), words[1:]
         if program != segment.program:
-            layers.append(
-                Segment(
-                    segment.text, segment.words, program, args, segment.wrappers, segment.variables
-                )
-            )
+            layers.append(replace(segment, program=program, args=args))
         return layers
 
     def _segment(self, segment: Segment, raw: str) -> Decision:
@@ -601,7 +629,7 @@ class Policy:
             return ALLOW
         if program in ("sudo", "doas", "su", "pkexec") or {"sudo", "doas"} & set(segment.wrappers):
             return _deny("Agents never run commands as an administrator.")
-        if program in ("mkfs", "diskutil", "fdisk", "format"):
+        if program in DISK_TOOLS or program.startswith("mkfs."):
             return _deny("Disk tools are never run by agents.")
         if program == "security" and any(
             a in ("find-generic-password", "find-internet-password", "dump-keychain")
@@ -693,7 +721,7 @@ class Policy:
             return None
         endless = []
         for name in braces(outside.script_name(inner, rest)):
-            packages = outside.scripts_named(self.root, name) if name else []
+            packages = outside.scripts_named(self.packages, name) if name else []
             if packages and outside.RISKY_SCRIPT.search(name):
                 why = f"The `{name}` script can deploy, publish or change data."
                 return _ask(why, "command", raw)
@@ -803,51 +831,7 @@ class Policy:
                 "command",
                 raw,
             )
-        known_subs = {
-            "",
-            "setup",
-            "doctor",
-            "detect",
-            "scan",
-            "architecture",
-            "arch",
-            "models",
-            "skills",
-            "mcp",
-            "account",
-            "profiles",
-            "providers",
-            "claude",
-            "codex",
-            "agy",
-            "connect",
-            "ui",
-            "connections",
-            "tickets",
-            "board",
-            "test-accounts",
-            "test-account",
-            "e2e",
-            "preview",
-            "metrics",
-            "scenarios",
-            "problems",
-            "lessons",
-            "eval",
-            "map",
-            "lsp",
-            "check",
-            "task",
-            "approve",
-            "guard",
-            "rules",
-            "config",
-            "debug",
-            "coexist",
-            "uninstall",
-            "git-credential",
-        }
-        if sub not in known_subs and (action or "--global" in flags):
+        if sub not in HARNESS_COMMANDS and (action or "--global" in flags):
             return _ask(
                 "Changing connections or accounts needs your approval.",
                 "command",

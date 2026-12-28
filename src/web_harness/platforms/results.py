@@ -26,7 +26,6 @@ class CheckResult:
     plan: Any  # the adapter's plan; it lists its steps in .tasks
     problems: list[Problem]
     duration_s: float
-    output_tail: str = ""
     notes: list[str] = field(default_factory=list)  # reported, never sent back to agents
     unit: str = "steps"  # what plan.tasks counts, for the summary
 

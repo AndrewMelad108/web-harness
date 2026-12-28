@@ -3,21 +3,42 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from ..architecture.profiles import chosen
-from . import a11y, boundaries, code, layers, migrations, release, stack, tampering, websec
+from . import (
+    a11y,
+    boundaries,
+    ci,
+    code,
+    hidden,
+    layers,
+    migrations,
+    packages,
+    permissions,
+    release,
+    repeated,
+    stack,
+    tampering,
+    unfinished,
+    websec,
+)
 from .base import DiffContext, Finding, Severity, build_context
 
 DETECTORS: dict[str, Callable[[DiffContext], list[Finding]]] = {
     "test-tampering": tampering.detect,
+    unfinished.NAME: unfinished.detect,
+    packages.NAME: packages.detect,
+    hidden.NAME: hidden.detect,
+    permissions.NAME: permissions.detect,
+    ci.NAME: ci.detect,
     "web-security": websec.detect,
     "server-client": boundaries.detect,
     "release-impact": release.detect,
     "data-migration": migrations.detect,
     "stack-lock": stack.detect,
     "accessibility": a11y.detect,
+    repeated.NAME: repeated.detect,
     "code": code.detect,
 }
 
@@ -27,16 +48,13 @@ _ORDER = {Severity.CRITICAL: 0, Severity.WARNING: 1, Severity.INFO: 2}
 
 
 def run_all(
-    root: Path,
-    base: str,
-    head: str,
+    ctx: DiffContext,
     *,
     disabled: tuple[str, ...] = (),
     cfg: dict[str, Any] | None = None,
 ) -> list[Finding]:
     """Every detector on the diff. `cfg` makes the architecture gate strict for the
     platforms where the user picked a profile."""
-    ctx = build_context(root, base, head)
     findings: list[Finding] = []
     for name, detector in DETECTORS.items():
         if name not in disabled:

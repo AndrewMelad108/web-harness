@@ -74,6 +74,26 @@ def findings_text(findings: list[Finding], limit: int = 15) -> str:
     return "\n".join(lines)
 
 
+def github_lines(findings: list[Finding]) -> list[str]:
+    """GitHub Actions shows these next to the lines of a pull request. A text from the
+    project must not end the command early, so its special characters are encoded."""
+    levels = {"critical": "error", "warning": "warning"}
+
+    def text(value: str) -> str:
+        return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    def option(value: str) -> str:
+        return text(value).replace(":", "%3A").replace(",", "%2C")
+
+    lines = []
+    for f in findings:
+        where = f"file={option(f.file)}" + (f",line={f.line}" if f.line else "")
+        message = text(f.message + (f"\n{f.hint}" if f.hint else ""))
+        level = levels.get(str(f.severity), "notice")
+        lines.append(f"::{level} {where},title={option('web-harness ' + f.detector)}::{message}")
+    return lines
+
+
 def browser_test_text(data: dict[str, Any], current_tree: str) -> str:
     """An agent's browser test: the core's verdict, each check with its files, the issues."""
     status = str(data.get("status", "?"))

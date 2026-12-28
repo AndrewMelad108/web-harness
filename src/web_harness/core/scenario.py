@@ -306,7 +306,7 @@ def _team_lines(task: Task, runs: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _timeline(task: Task, folder: Path) -> list[str]:
+def _timeline(task: Task) -> list[str]:
     events: list[tuple[str, str]] = []
     for move in task.history:
         note = f" ({_one_line(move.get('note'), 160)})" if move.get("note") else ""
@@ -399,7 +399,7 @@ def render(task: Task, folder: Path, runs: list[dict[str, Any]], lead: Usage | N
                 [f"- {_time(p['at'])} [{p['category']}] {p['kind']}: {p['detail']}" for p in found],
             )
         )
-    sections.append(("Timeline", _timeline(task, folder)))
+    sections.append(("Timeline", _timeline(task)))
     for title, body in sections:
         out += ["", f"## {title}", "", *body]
     return redact("\n".join(out).rstrip() + "\n")

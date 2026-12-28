@@ -24,9 +24,19 @@ These projects shaped the design of mobile-harness. No code was copied from them
 - **BMAD Method**: PASS / CONCERNS / FAIL / WAIVED quality gates.
 - **superpowers** (MIT): systematic, root-cause-first debugging.
 
+Ideas that web-harness added on top. No code was copied from them either.
+
+- **destructive_command_guard** by Jeffrey Emanuel: its list of commands that destroy work was
+  tried on the guard to find what it missed.
+- **aislop** (MIT): code that says it is not finished, and imports that no manifest has.
+- **DiffGate** (Apache-2.0): the same checks on a pull request, code that is written again, and the
+  holes that agents often add in an edit.
+- **Agents Shipgate** by ThreeMoonsLab: a change to what agents may do is shown before it merges.
+- **The 3 Levels of Harness Engineering**, a video by Leon van Zyl: a check when the agent says
+  it is done.
 ## Tools that web-harness can install for you
 
 web-harness does not bundle these tools. With your consent, it installs them from
 their official sources, pinned to exact versions, under their own licenses. See
-`src/web_harness/skills/catalog.py` (agent skills) and `src/web_harness/mcp/catalog.py`
+`src/web_harness/skills/catalog.py` (agent skills) and `src/web_harness/mcp_catalog.py`
 (MCP servers) for the full lists, sources, pinned versions and licenses.

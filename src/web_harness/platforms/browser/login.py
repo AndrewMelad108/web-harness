@@ -120,7 +120,7 @@ def _allowed(page: Page, session: BrowserSession) -> None:
         )
 
 
-def _wait(page: Page, done: Any, seconds: float = WAIT_S) -> bool:
+def _wait(done: Any, seconds: float = WAIT_S) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -157,7 +157,7 @@ def _steps(
         _allowed(page, session)
         _type(page, "user", user)
         _submit(page)
-        if not _wait(page, lambda: _look(page).get("password")):
+        if not _wait(lambda: _look(page).get("password")):
             raise LoginError(f"no password field came after the user name. {_errors(page)}")
     elif found.get("user"):
         _allowed(page, session)
@@ -167,7 +167,7 @@ def _steps(
     try:
         _type(page, "password", secret)
         _submit(page)
-        gone = _wait(page, lambda: not _look(page).get("password"))
+        gone = _wait(lambda: not _look(page).get("password"))
     finally:
         with contextlib.suppress(CdpError):
             page.evaluate(CLEAR)  # a snapshot of the page would show it
@@ -199,7 +199,7 @@ def log_in(root: Path, session: BrowserSession, user: str, secret: str) -> tuple
         path = str(config.load(root).get("web", {}).get("login_path") or "")
         if path and not found.get("password") and not found.get("user"):
             page.call("Page.navigate", {"url": session.url + "/" + path.lstrip("/")})
-            _wait(page, lambda: _look(page).get("password") or _look(page).get("user"))
+            _wait(lambda: _look(page).get("password") or _look(page).get("user"))
             found = _look(page)
         if not found.get("password") and not found.get("user"):
             raise LoginError("no login form is on this page. Open the app's login page first")

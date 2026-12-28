@@ -31,7 +31,8 @@ folder with `cd`.
 | `playwright test --headed`, `cypress open`, an MCP tool that opens a page | ask |
 | Any action in your own browser (Claude in Chrome, the desktop app's browser): open, click, type, run a script | ask |
 | A click or a screenshot by the tester agent in a browser test you asked for | allow |
-| `sudo`, reading the keychain, printing the whole environment | deny |
+| `rsync --delete`, `rclone sync`, `pkill`, `systemctl stop`, `crontab`, `nc`, `mail` | ask |
+| `sudo`, `mkfs`, `parted`, reading the keychain, printing the whole environment | deny |
 | `web-harness approve`, `web-harness setup` by an agent | deny |
 | `web-harness map callers OrderList` (a code map lookup, by any agent) | allow |
 | `web-harness test-accounts add` by an agent (the password is typed by you) | deny |
@@ -92,6 +93,34 @@ The test-tampering detector reads every diff. Deleting a test file, removing ass
 adding `.skip`, `.only` or `@pytest.mark.skip`, making an assertion always true, suppressing
 lint or type errors, or re-recording a snapshot is flagged. Critical findings fail the gate
 until they are fixed or you waive them with a reason.
+
+## Invented packages and hidden text
+
+Agents invent package names, and people publish harmful packages under the names they invent.
+Installing asks you, and an import that neither `package.json` nor the lock file knows fails the
+gate. web-harness does not look the name up: that would tell a server about your project. To
+refuse packages published in the last days too, set your package manager's own minimum release
+age.
+
+Text can hold characters that an agent reads and you do not see. They fail the gate in code and in
+the files that agents follow (`AGENTS.md`, `CLAUDE.md`, `.claude/`, Cursor and Copilot rules), and
+so does a line there that tells agents to keep something from you. `web-harness doctor` checks the
+files a project already has, for example after you clone it.
+
+## What agents may do, and who may use your CI
+
+A line in a settings file can undo much of this page, for the whole team, and few people read
+it in a review. These changes are flagged:
+
+- **Agents' settings** (`.claude/settings.json`, `.codex/config.toml`, `.mcp.json`, Cursor and
+  VS Code): a new `allow` rule, a removed `deny` or `ask` rule, a mode that asks less, a new
+  hook or MCP server, hooks switched off, messages sent to another address. Running anything
+  without asking, and removing a `deny` rule, fail the gate.
+- **GitHub workflows**: code from a stranger's pull request that runs with your secrets
+  (`pull_request_target` with their checkout), and a title, comment or branch name put inside a
+  script, fail the gate. `permissions: write-all` and an action used from `@main` are warnings.
+- **Install scripts**: a new `preinstall`, `postinstall` or `prepare` that does something
+  unusual is a warning.
 
 ## Your git history is yours
 

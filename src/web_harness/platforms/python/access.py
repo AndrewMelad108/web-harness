@@ -23,9 +23,9 @@ from pathlib import Path
 from typing import Any
 
 from ...core import snapshot
-from ...core.locks import LockBusy, file_lock
+from ...core.locks import LockBusy
 from ...detectors.base import DiffContext, FileChange
-from ...paths import global_state_dir
+from ..common import build_lock
 from ..strength import copy_of
 from .checks import MAX_TEST_FILES, tests_in_copy
 from .graph import PyGraph, is_test
@@ -361,11 +361,10 @@ def measure(
         return None
     total = Access()
     start = time.monotonic()
-    lock = global_state_dir() / "locks" / "build.lock"
     try:
         with (
             copy_of(root, tree) as copy,
-            file_lock(lock, f"access check in {root.name}", timeout_s=30 * 60, poll_s=2),
+            build_lock(f"access check in {root.name}"),
         ):
             start = time.monotonic()
             for service in ready:

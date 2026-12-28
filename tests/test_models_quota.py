@@ -328,18 +328,11 @@ class QuotaTests(TempHomeTestCase):
     def test_doctor_shows_the_quota(self) -> None:
         from web_harness import doctor
 
-        class Fake:
-            def __init__(self, buckets: Any) -> None:
-                self.buckets = buckets
-
-            def usage(self) -> Any:
-                return self.buckets
-
-        [line] = doctor.agy_quota_lines(Fake(parse_usage(USAGE)))
+        [line] = doctor.agy_quota_lines(parse_usage(USAGE))
         self.assertIsNone(line.ok, "a used-up window is a warning")
         self.assertIn("Gemini Pro weekly 40%, 5h 0% until", line.detail)
         self.assertIn("Gemini Flash 5h 90%", line.detail)
-        [line] = doctor.agy_quota_lines(Fake(parse_usage(USAGE)[2:3]))
+        [line] = doctor.agy_quota_lines(parse_usage(USAGE)[2:3])
         self.assertTrue(line.ok)
-        [line] = doctor.agy_quota_lines(Fake(None))
+        [line] = doctor.agy_quota_lines(None)
         self.assertIn("1.5.22", line.detail)

@@ -23,7 +23,6 @@ LABELS = {
     "python": "Python web server",
     "web": "Web (HTML, CSS, JS)",
 }
-JS_PLATFORMS = frozenset(PLATFORMS) - {"python"}
 UI_PLATFORMS = frozenset({"next", "react", "vue", "svelte", "angular", "web"})
 
 SKIP_DIRS = {
