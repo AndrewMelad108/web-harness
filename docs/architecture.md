@@ -36,6 +36,7 @@ flowchart TB
 | `core/lessons.py` | Problems that come back in two tasks or more, as suggested project rules with a review date (`web-harness lessons`). |
 | `core/scenario.py` | Each finished task's scenario and problems, from what the task kept (`web-harness scenarios`, `web-harness problems`). |
 | `core/lead_usage.py` | What the Lead's own Claude Code session spent while a task was open, from the token counts in its transcripts. |
+| `core/board.py` | The project's task board: cards, imports from a tracker, and the card that follows a task (`web-harness board`). |
 | `core/metrics.py` | What each finished task cost and how often the work came back (`web-harness metrics`). |
 | `core/report.py` | Questions, plans and the review pack, as text. |
 | `core/browser_session.py`, `core/evidence.py` | A browser test's permission for its tester agent, and the core's own check of its screenshots and videos. |
@@ -75,6 +76,7 @@ Per project, in `.web-harness/` (hidden from git through `.git/info/exclude`):
   scenarios/<task>.md   every finished task, told as a story (`web-harness scenarios`)
   problems.jsonl        every problem in every finished task (`web-harness problems`)
   PROBLEMS.md           a summary of problems.jsonl, rewritten when a task ends
+  board.json            the task board
   approvals/            pending and granted approvals
   mcp.json              the MCP servers web-harness added, per CLI
   account.json          the GitHub account in use, and the git settings it replaced

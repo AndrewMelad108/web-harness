@@ -132,7 +132,9 @@ class Handler(BaseHTTPRequestHandler):
         data = {}
         if self.command == "POST":
             size = int(self.headers.get("Content-Length", "0"))
-            max_bytes = 15 * 1024 * 1024 if parts == ["projects", "transcribe"] else 262144
+            # A recording, or the deleted cards that Undo sends back.
+            large = parts == ["projects", "transcribe"] or parts[2:] == ["board"]
+            max_bytes = 15 * 1024 * 1024 if large else 262144
             if not 0 < size <= max_bytes or self.headers.get_content_type() != "application/json":
                 return self.send({"error": "Send a valid JSON payload."}, 400)
             data = json.loads(self.rfile.read(size))
@@ -168,6 +170,8 @@ class Handler(BaseHTTPRequestHandler):
         h = flow.Harness.open(root)
         if route == "state":
             return self.send(workspace.state(h, chat))
+        if route == "board":
+            return self.send(workspace.board_state(h))
         if route == "diff":
             return self.send(workspace.diff(h))
         if route == "evidence" and len(rest) == 2:
@@ -201,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
         chat = self.server.chat(key, root)
         if route == "action":
             return workspace.action(h, data, self.server.owned)
+        if route == "board":
+            return workspace.board_change(h, data)
         if route == "guard":
             return workspace.guard(h, data)
         if route == "chat":

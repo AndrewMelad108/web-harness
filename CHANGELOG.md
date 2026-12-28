@@ -7,6 +7,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Task board, from mobile-harness: every project has Backlog, To do, In progress and Done in the
+  virtual office. Add and drag cards, ask the Lead to add or move them, and give a card to the
+  team with Start: it follows the task to Done. **Import tasks** has the Lead bring your tickets
+  from Zoho Sprints, Linear, Jira or another tracker; importing again updates the same cards and
+  never changes the tracker. Delete several cards at once, clear a column, and undo a delete.
+  `web-harness board` does the same in the terminal, and `web-harness task new --card B3` links
+  a task to its card. See [Task board](docs/board.md).
 - A web address that is checked by a part of its text (`url.startswith("https://zoom.us")`,
   `host.endswith("zoom.us")`, `"zoom.us" in url`) is flagged, in Python and JavaScript: another
   site can pass.
@@ -32,6 +39,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
+- The guard treats the project's ticket server, and any server named after a tracker, like your
+  own connections: every tool that does more than read asks you first.
+- In the office, a Claude Code Lead can read tickets from the project's tracker servers.
 - The guard acts only in projects you set up, and for the agents web-harness starts. It used
   to act in every session on the computer, and left a `.web-harness` folder behind.
 - `web-harness` options must be written in full: `--comm` is no longer read as `--commit`.

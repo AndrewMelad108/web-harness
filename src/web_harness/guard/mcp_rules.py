@@ -239,6 +239,7 @@ EXTERNAL_WORDS = OUTSIDE_WORDS | {
     "transition",
     "update",
 }
+TRACKER_HINTS = ("zoho", "youtrack", "jira", "atlassian", "linear")
 VERBS = READ_WORDS | CHANGE_WORDS | BROWSER_WORDS | BROWSER_VERBS
 
 
@@ -365,7 +366,9 @@ def parse(name: str, yours: Iterable[str] = ()) -> McpTool:
         else:
             tool = rest
     known = find(server) if server else None
-    mine = bool(server) and known is None and server.lower() in own
+    # A ticket tracker counts as yours by its name too: every change to a ticket asks.
+    tracker = any(hint in server.lower() for hint in TRACKER_HINTS)
+    mine = bool(server) and known is None and (server.lower() in own or tracker)
     return McpTool(name, server, tool, known, words(tool), mine)
 
 

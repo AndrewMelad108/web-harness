@@ -84,6 +84,7 @@ See the [virtual office guide](docs/ui.md) for setup, desktop builds and voice i
 | 🔌 **One MCP setup for every CLI** | Setup offers the official MCP servers for your platforms (Playwright, Next.js DevTools, Svelte, the Angular CLI, ESLint, Nuxt, Astro, Chrome DevTools) and writes them for Claude Code, Codex and Antigravity at once, pinned, telemetry off. Browser tools still ask you first. |
 | 🔗 **Your own servers, in every CLI** | The MCP servers you set up in one CLI (a ticket tracker, a design tool) are imported once and added to all three. Their secrets move to your keychain; the CLIs start them through web-harness, so no file holds a token. |
 | 🎫 **Tickets, read at the source** | Name a ticket and the Lead reads it from Linear, Jira, GitHub Issues or your own tracker, and the team plans from its real text. Tickets are written in your team's language and style, and every change to one asks you first. |
+| 📋 **A task board per project** | Backlog, to do, in progress and done, inside the office. Add cards yourself or ask the Lead, import your tickets from Zoho Sprints, Linear or Jira, and start one with the team: its card follows the task. |
 | 👥 **The right GitHub account per project** | Personal and work accounts on one computer: each project commits with its own name and email, and pushes with its own key or login. No tokens are stored: gh keeps them, and agents never see them. |
 | 📏 **Rules that stick** | When you correct the team, the lead proposes one short project rule. Once you agree, every agent follows it in every task. |
 
@@ -239,6 +240,7 @@ enabled = true             # the code map: Graphify, on this computer, code only
 - [Code map](docs/code-map.md): the Graphify code map, its lookups, and Claude Code's language-server plugins.
 - [GitHub accounts](docs/accounts.md): personal and work accounts, the token helper, and switching back.
 - [Virtual office](docs/ui.md): the browser and desktop app, voice input, and its local security model.
+- [Task board](docs/board.md): project Kanban board (`Backlog`, `To do`, `In progress`, `Done`), quick & detailed add, single/bulk delete and clear column with Undo, tracker imports, and `web-harness board`.
 - [Coexistence](docs/coexistence.md): working next to other agent setups.
 - [Architecture](docs/architecture.md): the modules, the files on disk, and one agent call step by step.
 - [Evals](docs/evals.md): golden tasks on fixture apps, the results, and `web-harness metrics`.

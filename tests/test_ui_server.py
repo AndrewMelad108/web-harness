@@ -193,6 +193,59 @@ class OfficeTests(TempHomeTestCase):
                 Policy(self.root).check_command(name + " ui --serve").verdict, Verdict.DENY
             )
 
+    def test_board(self):
+        card = self.request(
+            "board", dict(action="add", title="بحث", notes="Initial", column="backlog", type="bug")
+        )
+        self.request("board", dict(action="add", title="Second", column="todo"))
+        self.request("board", dict(action="add", title="Third", column="done"))
+        self.request("board", dict(action="edit", id=card["id"], notes="Details"))
+        self.request("board", dict(action="move", id=card["id"], column="todo", before="B2"))
+        self.request(
+            "board", dict(action="source", tool="zoho-sprints", project="App", scope="mine")
+        )
+        board = self.request("board")
+        self.assertEqual(["B1", "B2", "B3"], [c["id"] for c in board["cards"]])
+        self.assertEqual("todo", board["cards"][0]["column"])
+        self.assertEqual("bug", board["cards"][0]["type"])
+        self.assertEqual("App", board["source"]["project"])
+
+        # Single remove + Undo restore.
+        gone = self.request("board", dict(action="remove", id="B2"))
+        self.assertEqual(["B2"], [e["card"]["id"] for e in gone["removed"]])
+        self.request("board", dict(action="remove", id="B2"), code=400)
+        self.request("board", dict(action="restore", cards=gone["removed"]))
+        self.assertEqual(["B1", "B2", "B3"], [c["id"] for c in self.request("board")["cards"]])
+
+        # Bulk remove + Undo restore.
+        bulk = self.request("board", dict(action="remove", ids=["B1", "B3"]))
+        self.assertEqual(["B2"], [c["id"] for c in self.request("board")["cards"]])
+        self.request("board", dict(action="restore", cards=bulk["removed"]))
+        self.assertEqual(["B1", "B2", "B3"], [c["id"] for c in self.request("board")["cards"]])
+
+        # Clear column + Undo restore.
+        cleared = self.request("board", dict(action="clear", column="todo"))
+        self.assertEqual(["B1", "B2"], [e["card"]["id"] for e in cleared["removed"]])
+        self.assertEqual(["B3"], [c["id"] for c in self.request("board")["cards"]])
+        self.request("board", dict(action="restore", cards=cleared["removed"]))
+        self.assertEqual(["B1", "B2", "B3"], [c["id"] for c in self.request("board")["cards"]])
+
+        # Undo sends back every deleted card with its details, however long they are.
+        for n in range(20):
+            self.request("board", dict(action="add", title=f"Long {n}", notes="ب" * 8000))
+        long = self.request("board", dict(action="clear", column="todo"))
+        self.assertGreater(len(json.dumps(long["removed"])), 262144)
+        self.request("board", dict(action="restore", cards=long["removed"]))
+        self.assertEqual(23, len(self.request("board")["cards"]))
+
+        # Invalid inputs and auth checks.
+        self.request("board", dict(action="clear"), code=400)
+        self.request("board", dict(action="restore", cards=[]), code=400)
+        self.request("board", Authorization=None, code=401)
+        w = Watcher(self.paths, chat.Chat(self.paths.dir))
+        self.assertIn("board", dict(w.poll()))
+        self.assertNotIn("board", dict(w.poll()))
+
     def test_connections(self):
         self.request("add", dict(kind="codex", name="work", dir=str(self.tmp / "work")))
         with patch("web_harness.providers.profiles.auth_status"):

@@ -5,8 +5,8 @@ import re
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import conventions
-from ..core import approvals, evidence, flow, report, snapshot
+from .. import conventions, tickets
+from ..core import approvals, board, evidence, flow, report, snapshot
 from ..core.ledger import Usage
 from ..core.tasks import State, TaskStore, TaskType
 from ..guard.globs import secret_rule
@@ -345,6 +345,56 @@ def state(h, chat):
             )
         data["task"] = info
     return data
+
+
+def board_state(h):
+    data = board.Board(h.paths).read()
+    return {
+        "cards": data["cards"],
+        "source": data.get("source") or {},
+        "trackers": tickets.found(h.root, h.cfg),
+    }
+
+
+def board_change(h, data):
+    cards = board.Board(h.paths)
+    kind = data.get("action")
+    if kind == "add":
+        return cards.add(
+            data.get("title", ""),
+            notes=data.get("notes", ""),
+            column=data.get("column", "todo"),
+            kind=data.get("type", "task"),
+        )
+    if kind == "edit":
+        return cards.edit(
+            data.get("id", ""),
+            title=data.get("title"),
+            notes=data.get("notes"),
+            kind=data.get("type"),
+        )
+    if kind == "move":
+        cards.move([data.get("id", "")], data.get("column", ""), before=data.get("before", ""))
+        return {}
+    if kind == "remove":
+        ids = data.get("ids")
+        if ids is None:
+            single = data.get("id")
+            ids = [single] if single else []
+        elif not isinstance(ids, list):
+            raise board.BoardError("Choose at least one card to remove.")
+        gone = cards.remove_indexed(ids)
+        return {"removed": [{"index": idx, "card": card} for idx, card in gone]}
+    if kind == "clear":
+        gone = cards.clear_indexed(data.get("column", ""))
+        return {"removed": [{"index": idx, "card": card} for idx, card in gone]}
+    if kind == "restore":
+        restored = cards.restore(data.get("cards"))
+        return {"restored": restored}
+    if kind == "source":
+        cards.remember_source(data.get("tool", ""), data.get("project", ""), data.get("scope", ""))
+        return {}
+    raise ValueError("Unknown board change.")
 
 
 def diff(h):
