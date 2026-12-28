@@ -200,12 +200,13 @@ MAP_ASK = {
 GRAPHIFY_READ = frozenset({*MAP_LOOKUPS, "god-nodes", "cycles", "help"})
 # The harness's own options that take a value, so that the value is not read as an action.
 HARNESS_VALUES = frozenset(
-    {"--about", "--budget", "--by", "--custom", "--days", "--depth", "--dir", "--email", "--env",
-     "--header", "--host", "--key", "--language", "--last", "--login", "--message", "--name",
-     "--native", "--note", "--on-dirty", "--out", "--port", "--pr", "--profile", "--provider",
-     "--reason", "--repeat", "--request", "--run", "--scope", "--secret-env", "--server",
-     "--setup", "--size", "--ssh-key", "--task", "--tool", "--type", "--url", "--username",
-     "--variant", "--viewport", "--wait"}
+    {"--about", "--budget", "--by", "--card", "--column", "--custom", "--days", "--depth",
+     "--dir", "--email", "--env", "--from", "--header", "--host", "--key", "--language",
+     "--last", "--login", "--message", "--name", "--native", "--note", "--notes", "--on-dirty",
+     "--out", "--port", "--pr", "--profile", "--provider", "--reason", "--repeat", "--request",
+     "--run", "--scope", "--secret-env", "--server", "--setup", "--size", "--ssh-key", "--task",
+     "--title", "--to", "--tool", "--type", "--url", "--username", "--variant", "--viewport",
+     "--wait"}
 )  # fmt: skip
 INSTALLERS = {"pipx": {"install", "reinstall", "upgrade", "inject", "uninstall"}}
 INSTALLERS["brew"] = {"install", "reinstall", "upgrade", "uninstall", "tap"}
@@ -309,6 +310,12 @@ class Policy:
         self.folder = folder.resolve() if folder else self.root  # where commands start
         connections = cfg.get("connections", {})
         self.connections = list(connections) if isinstance(connections, dict) else []
+        ticket_cfg = cfg.get("tickets", {})
+        server = ticket_cfg.get("server") if isinstance(ticket_cfg, dict) else ""
+        if isinstance(server, str) and server:
+            # Changes to tickets ask, whoever added the server. Claude Code writes a name
+            # like "my.tracker" as "my_tracker" in its tool names.
+            self.connections += [server, re.sub(r"[^A-Za-z0-9_-]", "_", server)]
 
     # ---- paths -------------------------------------------------------------------------
 
@@ -817,6 +824,7 @@ class Policy:
             "ui",
             "connections",
             "tickets",
+            "board",
             "test-accounts",
             "test-account",
             "e2e",

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .base import DiffContext, FileChange, Finding, Severity
+from .facts import facts
 from .tampering import is_test
 
 NAME = "server-client"
@@ -38,6 +39,11 @@ ACCESS = re.compile(
 ROUTE_HANDLER = re.compile(r"(?:^|/)app/(?:.+/)?route\.[jt]s$")
 HANDLER = re.compile(r"^\s*export\s+(?:async\s+)?(?:function|const)\s+(POST|PUT|PATCH|DELETE)\b")
 PAGE = re.compile(r"(?:^|/)app/(?:.+/)?(?:page|layout)\.[jt]sx?$")
+NEXT = re.compile(r'"next"\s*:')
+# These have an app/ folder with page.tsx too, but no server components.
+OTHER_FRAMEWORK = re.compile(
+    r'"(?:@react-router/dev|@remix-run/dev|vite|react-scripts|expo-router|gatsby|@rsbuild/core)"\s*:'
+)
 HOOKS = re.compile(r"\buse(?:State|Effect|Reducer|LayoutEffect|Ref)\s*[<(]")
 SVELTE_BROWSER = re.compile(r"\+(?:page|layout)(?:\.svelte|\.[jt]s)$|\.svelte$")
 SVELTE_SERVER = re.compile(r"^(?:\$lib/server(?:/|$)|\$env/(?:static|dynamic)/private$)")
@@ -123,6 +129,25 @@ def _endpoints(change: FileChange, pattern: re.Pattern[str], what: str) -> list[
     return findings
 
 
+def _server_first(ctx: DiffContext, path: str) -> bool:
+    """Are pages server components here? The nearest package.json that names a framework tells;
+    when none does, yes, as in a workspace that keeps Next.js somewhere else."""
+    known = facts(ctx)
+    manifests = {p for p in known.files if p.rsplit("/", 1)[-1] == "package.json"}
+    folder = path
+    while folder:
+        folder = folder.rpartition("/")[0]
+        manifest = f"{folder}/package.json" if folder else "package.json"
+        if manifest not in manifests:
+            continue
+        text = known.text(manifest)
+        if NEXT.search(text):
+            return True
+        if OTHER_FRAMEWORK.search(text):
+            return False
+    return True
+
+
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
     for change in ctx.changes:
@@ -147,7 +172,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
         client = bool(USE_CLIENT.search(head))
         if client:
             findings += _client(change)
-        if PAGE.search(change.path):
+        if PAGE.search(change.path) and _server_first(ctx, change.path):
             new_directive = next((n for n, t in change.added if USE_CLIENT.search(t)), None)
             if new_directive:
                 findings.append(

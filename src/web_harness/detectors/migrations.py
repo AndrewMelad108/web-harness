@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from ..core import snapshot
 from .base import DiffContext, FileChange, Finding, Severity
 from .facts import facts
 from .tampering import is_test
@@ -14,6 +15,8 @@ NAME = "data-migration"
 MIGRATION = re.compile(
     r"(?:^|/)(?:migrations?|alembic/versions|drizzle|supabase/migrations|db/migrate)/"
     r"(?!.*(?:__init__\.py|README|env\.py|script\.py\.mako|_journal\.json|migration_lock\.toml)$)"
+    # A list of the migrations, which every new one changes: ORDER, max_migration.txt, atlas.sum.
+    r"(?!(?:.*/)?(?:[^/.]+|[^/]+\.(?:txt|sum))$)"
 )
 PRISMA_LINE = re.compile(r"^\s*(?:model|enum)\s+\w+|^\s*\w+\s+[A-Z]\w*[?\[\]]*(?:\s|$)|^\s*@@")
 DJANGO_FIELD = re.compile(
@@ -43,6 +46,7 @@ DESTRUCTIVE = (
 )  # fmt: skip
 DOWN = re.compile(r"def downgrade|async down\(|\bdown\s*[:(]|--\s*(?:migrate:)?down", re.I)
 LOCKING = re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)", re.I)
+QUOTED = re.compile(r"['\"`]([^'\"`]+)['\"`]")
 STORAGE_KEY = re.compile(
     r"\b(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(\s*['\"]([^'\"]+)['\"]|"
     r"\b(?:persist|storageKey|STORAGE_KEY)\b.*?name?\s*[:=]\s*['\"]([^'\"]+)['\"]"
@@ -166,27 +170,58 @@ def _names(lines: list[tuple[int, str]], pattern: re.Pattern[str]) -> set[str]:
     return {next(g for g in m.groups() if g) for _, t in lines if (m := pattern.search(t))}
 
 
+def _lost_storage_keys(ctx: DiffContext) -> list[Finding]:
+    """Browser storage keys that nothing in the project names any more. One that only moved,
+    to a constant or to a shared file, is still read. Each key is reported once."""
+    lost: dict[str, str] = {}
+    for change in ctx.changes:
+        if change.binary or is_test(change.path) or MIGRATION.search(change.path):
+            continue
+        for key in _names(change.removed, STORAGE_KEY) - _names(change.added, STORAGE_KEY):
+            if key not in (change.new_text or ""):
+                lost.setdefault(key, change.path)
+    if not lost:
+        return []
+    kept = {
+        name
+        for change in ctx.changes
+        for _, text in change.added
+        for name in QUOTED.findall(text)
+        if not is_test(change.path)
+    }
+    kept |= _stored(ctx, sorted(lost.keys() - kept))
+    return [
+        Finding(
+            NAME,
+            Severity.WARNING,
+            path,
+            f'The browser storage key "{key}" was renamed or removed: visitors lose what '
+            "is saved under it.",
+            escalate=True,
+        )
+        for key, path in sorted(lost.items())
+        if key not in kept
+    ]
+
+
+def _stored(ctx: DiffContext, keys: list[str]) -> set[str]:
+    """Those of the keys that a line about storage still names, anywhere in the project."""
+    if not keys:
+        return set()
+    patterns = [part for key in keys for part in ("-e", key)]
+    out = snapshot.git(ctx.root, "grep", "-hIiF", *patterns, ctx.head, check=False)
+    lines = [text for text in out.stdout.splitlines() if "storage" in text.lower()]
+    return {name for text in lines for name in QUOTED.findall(text)}
+
+
 def detect(ctx: DiffContext) -> list[Finding]:
-    findings = _missing(ctx)
+    findings = _missing(ctx) + _lost_storage_keys(ctx)
     for change in ctx.changes:
         if change.binary or is_test(change.path):
             continue
         if MIGRATION.search(change.path):
             findings += _migration(change)
             continue
-        for key in sorted(_names(change.removed, STORAGE_KEY) - _names(change.added, STORAGE_KEY)):
-            if key in (change.new_text or ""):
-                continue
-            findings.append(
-                Finding(
-                    NAME,
-                    Severity.WARNING,
-                    change.path,
-                    f'The browser storage key "{key}" was renamed or removed: visitors lose what '
-                    "is saved under it.",
-                    escalate=True,
-                )
-            )
         if API_FILE.search(change.path) and change.status == "M":
             for name in sorted(_names(change.removed, API_NAME) - _names(change.added, API_NAME)):
                 if re.search(rf"\b{re.escape(name)}\b", change.new_text or "") or name == "class":

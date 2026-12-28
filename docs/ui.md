@@ -57,6 +57,11 @@ and enabled services can send project context to their respective providers.
    results. Spend shows billable tokens and reported costs. A dash means a cost
    was not reported. Diff previews omit configured secret files and truncate
    at 500,000 characters.
+7. Switch to **Board** in the top bar for the project's task board (`Backlog`,
+   `To do`, `In progress`, `Done`): add cards with details and type, drag to
+   move, delete cards individually, in bulk, or by clearing a column with
+   one-click **Undo**, import tickets from your tracker, or start a card with
+   the team. See [the task board](board.md).
 
 ## Voice input (optional)
 

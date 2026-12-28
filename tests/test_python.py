@@ -61,6 +61,7 @@ class FakePython:
         self.calls: list[list[str]] = []
         self.installed = ALL
         self.answers: dict[str, proc.Result] = {}
+        self.before: dict[str, proc.Result] = {}  # answers in a copy from before the change
         self.formatted: set[str] = set()  # texts that are formatted
         self.junit = ""
 
@@ -80,6 +81,10 @@ class FakePython:
         if name == "pytest" and self.junit:
             report = next(a for a in args if a.startswith("--junitxml="))
             Path(report.split("=", 1)[1]).write_text(self.junit, encoding="utf-8")
+        if "wh-strength-" in str(kw.get("cwd")):
+            return self.before.get(name, result())
+        if name == "flake8" and not any(a.endswith(".py") for a in args):
+            return self.answers.get("flake8 folders", result())
         return self.answers.get(name, result())
 
     def tools(self) -> list[str]:
@@ -159,6 +164,38 @@ class ProjectTests(ServiceCase):
         )
         self.assertEqual(graph.tests_for(["run.py"]), [], "not the whole project")
 
+    def test_a_fixture_leads_to_the_tests_below_it(self) -> None:
+        write(
+            self.root,
+            {
+                "api/main.py": "from api import orders\n",
+                "api/orders.py": "",
+                "tests/conftest.py": "from api.main import app\n",
+                "tests/api/test_orders.py": "def test_a(client): ...\n",
+                "other/test_apart.py": "",
+            },
+        )
+        graph = PyGraph(self.root)
+        self.assertEqual(graph.tests_for(["api/orders.py"]), ["tests/api/test_orders.py"])
+
+    def test_a_service_behind_a_router_reaches_the_tests_of_the_api(self) -> None:
+        write(
+            self.root,
+            {
+                "api/booking.py": "",
+                "api/prices.py": "",
+                "api/lessons.py": "from . import booking, prices\n",
+                "api/main.py": "from . import lessons\n",
+                "tests/conftest.py": "from api.main import app\n",
+                "tests/test_lessons.py": "def test_a(client): ...\n",
+                "tests/test_prices.py": "from api import prices\n",
+            },
+        )
+        graph = PyGraph(self.root)
+        everything = ["tests/test_lessons.py", "tests/test_prices.py"]
+        self.assertEqual(graph.tests_for(["api/booking.py"]), everything)
+        self.assertEqual(graph.tests_for(["api/prices.py"]), ["tests/test_prices.py"], "a near one")
+
 
 class CheckTests(ServiceCase):
     def test_a_passing_run(self) -> None:
@@ -225,6 +262,45 @@ class CheckTests(ServiceCase):
         self.assertIn("without its migration (shop/migrations/0002_order_paid.py)", problem.message)
         made = next(args for args in self.fake.calls if args[1] == "makemigrations")
         self.assertEqual(made[2:], ["--check", "--dry-run"], "the harness writes no migration")
+
+    def test_migrations_that_were_missing_before(self) -> None:
+        text = "class Order:\n    paid = True\n"
+        self.fake.formatted = {text}
+        write(self.root, {"shop/models.py": text})
+        old = (
+            "Migrations for 'billing':\n  billing/migrations/0003_alter_deleted.py\n"
+            "    ~ Alter field deleted on invoice\n"
+            "Migrations for 'shop':\n  shop/migrations/0002_alter_deleted.py\n"
+            "    ~ Alter field deleted on order\n"
+        )
+        self.fake.before["makemigrations"] = result(old, 1)
+        self.fake.answers["makemigrations"] = result(old, 1)
+        outcome = self.check()
+        self.assertEqual(outcome.problems, [])
+        self.assertTrue(any("before this change: billing, shop." in n for n in outcome.notes))
+        self.fake.answers["makemigrations"] = result(old + "    + Add field paid to order\n", 1)
+        [problem] = self.check().problems
+        self.assertIn("(shop/migrations/0002_alter_deleted.py)", problem.message)
+
+    def test_flake8_leaves_an_excluded_folder_alone(self) -> None:
+        write(
+            self.root,
+            {
+                "pyproject.toml": "[project]\nname = 'api'\n",
+                ".flake8": "[flake8]\nexclude = */migrations/\n",
+                "shop/prices.py": "import os\n",
+                "shop/migrations/0002_x.py": "x = 1\n",
+                "top.py": "import re\n",
+            },
+        )
+        long = "shop/migrations/0002_x.py:1:1: E501 line too long\n"
+        used = "shop/prices.py:1:1: F401 'os' imported but unused\n"
+        self.fake.answers["flake8"] = result(
+            long + used + "top.py:1:1: F401 're' imported but unused\n", 1
+        )
+        self.fake.answers["flake8 folders"] = result(used, 1)
+        outcome = self.check(("lint",))
+        self.assertEqual(sorted(p.file for p in outcome.problems), ["shop/prices.py", "top.py"])
 
     def test_failing_tests_and_a_missing_database(self) -> None:
         write(self.root, {"shop/prices.py": "def total(items):\n    return 0\n"})

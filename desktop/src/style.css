@@ -1,6 +1,10 @@
 @import "tailwindcss";
 :root {
-  font-family: "Geist Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family:
+    "Geist Variable",
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
   color-scheme: light;
   --paper: #faf8f4;
   --base: #f2eee7;
@@ -640,7 +644,9 @@ main,
 }
 .roamer .bot {
   width: 46px;
-  filter: drop-shadow(0 4px 8px color-mix(in srgb, var(--accent) 24%, transparent));
+  filter: drop-shadow(
+    0 4px 8px color-mix(in srgb, var(--accent) 24%, transparent)
+  );
 }
 .roamer.strolling .bot {
   animation: idleFloat 4.2s ease-in-out infinite;
@@ -730,7 +736,10 @@ main,
   background: color-mix(in srgb, var(--base) 80%, transparent);
   border: 1px solid var(--border);
   opacity: 0.72;
-  transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+  transition:
+    opacity 0.15s,
+    color 0.15s,
+    border-color 0.15s;
 }
 .deskSwitchHint svg {
   width: 11px;
@@ -1684,5 +1693,405 @@ dialog header {
   }
   .stage:has(.desks) {
     max-height: 40vh;
+  }
+}
+
+/* ---- Project task board ---- */
+.viewSwitch {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--base);
+  border: 1px solid var(--border);
+}
+.viewSwitch button {
+  padding: 5px 11px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.viewSwitch button.chosen {
+  background: var(--elevated);
+  color: var(--accent);
+  box-shadow: 0 1px 3px #0000001f;
+}
+.viewSwitch svg {
+  width: 14px;
+  height: 14px;
+}
+.app.boardView,
+.app.boardView.right {
+  grid-template-columns: var(--left) minmax(0, 1fr);
+}
+.app.boardView.left {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.board {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.boardHeader {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 20px 10px;
+}
+.boardHeaderActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.boardHeaderActions button.chosen {
+  background: color-mix(in srgb, var(--accent) 14%, var(--elevated));
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.boardSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-inline: 11px;
+  width: min(300px, 60%);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--elevated);
+  color: var(--muted);
+}
+.boardSearch:focus-within {
+  border-color: var(--accent);
+}
+.boardSearch input {
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+  background: none;
+  font-size: 13px;
+}
+.boardBulkBar,
+.boardUndo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 20px 8px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  font-size: 12.5px;
+}
+.boardBulkBar strong {
+  font-weight: 600;
+  color: var(--accent);
+}
+.boardBulkBar button,
+.boardUndo button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.boardUndo {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.boardUndo span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 65%;
+}
+.boardColumns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(210px, 1fr));
+  gap: 12px;
+  padding: 4px 20px 6px;
+  overflow-x: auto;
+}
+.boardColumn {
+  --mark: var(--rim);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 8px 8px;
+  border-radius: 14px;
+  background: var(--base);
+  border: 1px solid var(--border);
+}
+.boardColumn.todo {
+  --mark: var(--accent);
+}
+.boardColumn.in_progress {
+  --mark: var(--alert);
+}
+.boardColumn.done {
+  --mark: var(--good);
+}
+.boardColumn.over {
+  border-color: var(--accent);
+}
+.boardColumn h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px 10px;
+  font-size: 13px;
+}
+.boardColumn h3 i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mark);
+}
+.boardColumn h3 small {
+  margin-inline-start: auto;
+}
+.colClear {
+  padding: 3px 5px;
+  border-radius: 6px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+.colClear svg {
+  width: 13px;
+  height: 13px;
+}
+.colClear:enabled:hover,
+.colClear:focus-visible {
+  opacity: 1;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.boardCards {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 1px;
+}
+.boardCard {
+  flex: none;
+  padding: 10px 11px 7px;
+  border-radius: 11px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  cursor: grab;
+}
+.boardCard.selecting {
+  cursor: pointer;
+}
+.boardCard.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--elevated));
+}
+.boardCard:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.boardCard.over {
+  box-shadow: 0 -2px 0 var(--accent);
+}
+.cardTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.cardCheck {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 3px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.boardCard .cardTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  width: 100%;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  border-radius: 4px;
+  text-align: start;
+}
+.boardCard .cardTitle:enabled:hover {
+  background: none;
+}
+.cardMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.cardMeta svg {
+  width: 13px;
+  height: 13px;
+}
+.boardCard.bug .cardMeta > svg {
+  color: var(--red);
+}
+.boardCard.feature .cardMeta > svg {
+  color: var(--accent);
+}
+.cardMeta small {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.cardStatus {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--base);
+}
+.cardActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+.cardStart {
+  padding: 3px 7px;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+.cardDelete {
+  padding: 4px 5px;
+  border-radius: 6px;
+  color: var(--muted);
+  opacity: 0.6;
+}
+.boardCard:hover .cardDelete,
+.cardDelete:focus-visible {
+  opacity: 1;
+}
+.cardDelete:enabled:hover,
+.cardDelete:focus-visible {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.addCard {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.addCardBox {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--elevated);
+}
+.addCardBox textarea {
+  margin: 0;
+  resize: none;
+  font-size: 13px;
+  background: var(--base);
+}
+.addCardBar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.addCardBar select {
+  width: auto;
+  margin: 0;
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+.addCardBar button {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.addCardDetails {
+  color: var(--muted);
+}
+.boardEmpty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.boardFields {
+  display: flex;
+  gap: 12px;
+}
+.boardFields label {
+  flex: 1;
+  margin-top: 0;
+}
+.boardLead {
+  flex: none;
+  max-height: 45%;
+  overflow: auto;
+  padding: 6px 20px 16px;
+}
+.boardLead .composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 8px 8px 14px;
+}
+.boardReply {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 6px 8px;
+  font-size: 13px;
+}
+.boardReply b {
+  font-size: 12px;
+  color: var(--accent);
+}
+.boardReply p {
+  flex: 1;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.boardReply button {
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--accent);
+}
+@media (max-width: 1040px) {
+  .boardColumns {
+    grid-template-columns: repeat(4, minmax(230px, 1fr));
+  }
+}
+@media (max-width: 780px) {
+  .app.boardView,
+  .app.boardView.left,
+  .app.boardView.right {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .viewSwitch span {
+    display: none;
+  }
+  .boardHeader,
+  .boardColumns,
+  .boardLead {
+    padding-inline: 12px;
+  }
+  .boardBulkBar,
+  .boardUndo {
+    margin-inline: 12px;
   }
 }

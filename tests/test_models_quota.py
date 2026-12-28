@@ -114,7 +114,8 @@ class ListTests(TempHomeTestCase):
         with mock.patch.object(models, "fetch", return_value=None):
             kept = models.listed("codex", refresh=True)
         self.assertEqual(kept.models, ["gpt-6.2-sol"], "a CLI that cannot say keeps the cache")
-        self.assertFalse(models.listed("agy").known)
+        with mock.patch.object(models, "fetch", return_value=None):
+            self.assertFalse(models.listed("agy").known)
 
     def test_claude_offers_its_aliases_without_running_anything(self) -> None:
         with mock.patch.object(models.proc, "run") as run:
@@ -155,7 +156,8 @@ class ChoiceTests(TempHomeTestCase):
         )
         both = {**self.cfg, "allowed_models": {"claude": ["shared"], "codex": ["shared"]}}
         self.assertIn("Write it as <provider>:shared", str(models.resolve(both, "shared")))
-        self.assertIn("No allowed provider", str(models.resolve(self.cfg, "nope")))
+        with mock.patch.object(models, "fetch", return_value=None):
+            self.assertIn("No allowed provider", str(models.resolve(self.cfg, "nope")))
         only_claude = {**self.cfg, "privacy": {"allowed_providers": ["claude"]}}
         self.assertIn("not allowed", str(models.resolve(only_claude, "codex:gpt-6.2-sol")))
         self.assertIn("Name a model", str(models.resolve(self.cfg, "codex:")))

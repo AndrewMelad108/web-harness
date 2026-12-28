@@ -1,10 +1,11 @@
-"""Who gets in? Every Django endpoint that the change added or touched is called without a
-login, and as another user: the two mistakes that a passing test never shows, because a test
-logs in as the right person.
+"""Who gets in? Every Django or FastAPI endpoint that the change added or touched is called
+without a login, and as another user: the two mistakes that a passing test never shows, because
+a test logs in as the right person.
 
-Zero tokens. `access_probe.py` does the calling, inside the project's own test runner and in
-a temporary copy of the project (see `strength.copy_of`). Requests come from the project's
-tests, so they carry real data; an endpoint that no test calls is only tried without a login.
+Zero tokens. `access_probe.py` (Django) and `access_probe_fastapi.py` do the calling, inside the
+project's own test runner and in a temporary copy of the project (see `strength.copy_of`).
+Requests come from the project's tests, so they carry real data; an endpoint that no test calls
+is only tried without a login.
 
 Some endpoints are open or shared on purpose, and only a person knows. So a result is never
 a verdict: the Implementer is asked once, then QA and the report show what is left.
@@ -12,6 +13,7 @@ a verdict: the Implementer is asked once, then QA and the report show what is le
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import time
@@ -30,9 +32,15 @@ from .graph import PyGraph, is_test
 from .project import PyService, load, service_for
 
 PROBE = "wh_access_probe"
+COMMON = "wh_access_common"
+PROBES = {"Django": "access_probe.py", "FastAPI": "access_probe_fastapi.py"}
 VIEWS = re.compile(
     r"\bdef \w+\((?:self, *)?request\b|\bclass \w+\([^)]*View|@action|@api_view|"
     r"\burlpatterns\b|\.register\(|\bpath\("
+)
+FASTAPI = re.compile(
+    r"@\w+\.(?:get|post|put|patch|delete|api_route)\(|\bAPIRouter\(|\.include_router\(|"
+    r"\.add_api_route\("
 )
 ROUTES = re.compile(r"\b(?:re_)?path\(|\burl\(|\.register\(|\.as_view\(|\bviews?\.")
 ADVICE = (
@@ -70,6 +78,11 @@ class Endpoint:
         if first and empty and first[0] == "open" and empty[:2] in LOCKED:
             return "unsure", *first[1:]  # it does ask for a login: a mock of the test let us in
         return first or empty
+
+    @property
+    def known(self) -> bool:
+        """A test got an answer from it, and its login held without one: somebody was in."""
+        return self.tries.get("anonymous", ("",))[0] == "refused"
 
     @property
     def key(self) -> tuple[str, str]:
@@ -175,12 +188,17 @@ class Access:
             for e in self.endpoints
             if "other" not in e.tries and not e.public and e.key not in asked
         ]
-        if alone and self.has_logins:
-            names = ", ".join(f"{e.method} {e.route}" for e in alone[:8])
-            more = f" and {len(alone) - 8} more" if len(alone) > 8 else ""
-            lines.append(
-                f"  No test gets an answer from these with a login, so no other user: {names}{more}"
-            )
+        for why, found in (
+            ("No test gets an answer from these with a login", [e for e in alone if not e.known]),
+            (
+                "The tests log in to these as nobody who is in the database",
+                [e for e in alone if e.known],
+            ),
+        ):
+            if found and self.has_logins:
+                names = ", ".join(f"{e.method} {e.route}" for e in found[:8])
+                more = f" and {len(found) - 8} more" if len(found) > 8 else ""
+                lines.append(f"  {why}, so no other user: {names}{more}")
         return "\n".join([*lines, *(f"  Note: {note}" for note in self.notes)])
 
     def problems(self) -> list[str]:
@@ -194,17 +212,40 @@ class Access:
         return [*found, TEST_ADVICE] if found else []
 
 
+def _kind(service: PyService) -> str:
+    """Which probe fits the service: Django, FastAPI, or "" for neither."""
+    if service.manage:
+        return "Django"
+    return "FastAPI" if service.framework == "FastAPI" and service.pytest else ""
+
+
+def _cuts(change: FileChange) -> list[int]:
+    """Where lines were only taken out: the number of the line before each place. A login
+    that somebody removed leaves no added line."""
+    old, new = (change.old_text or "").splitlines(), (change.new_text or "").splitlines()
+    if not change.removed or not old:
+        return []
+    steps = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    return [
+        at
+        for tag, first, last, at, _ in steps
+        if tag == "delete" and "".join(old[first:last]).strip()
+    ]
+
+
 def _views(services: list[PyService], ctx: DiffContext) -> dict[str, list[FileChange]]:
-    """The changed files of each Django service that may hold a view or a route."""
+    """The changed files of each Django or FastAPI service that may hold a view or a route."""
     found: dict[str, list[FileChange]] = {}
     for change in ctx.changes:
         path = change.path
         if change.status == "D" or not path.endswith(".py") or is_test(path):
             continue
         service = service_for(services, path)
-        if service is None or not service.manage or "/migrations/" in f"/{path}":
+        if service is None or "/migrations/" in f"/{path}":
             continue
-        if VIEWS.search(change.new_text or change.added_text()):
+        kind = _kind(service)
+        views = {"Django": VIEWS, "FastAPI": FASTAPI}.get(kind)
+        if views and views.search(change.new_text or change.added_text()):
             found.setdefault(service.rel, []).append(change)
     return found
 
@@ -271,12 +312,15 @@ def _try(
         for c in changes
     }
     routed = [text for c in changes for _, text in c.added if ROUTES.search(text)]
-    probe = Path(__file__).with_name("access_probe.py").read_text(encoding="utf-8")
-    (folder / f"{PROBE}.py").write_text(probe, encoding="utf-8")
+    here = Path(__file__).parent
+    for name, source in ((PROBE, PROBES[_kind(service)]), (COMMON, "access_common.py")):
+        text = (here / source).read_text(encoding="utf-8")
+        (folder / f"{name}.py").write_text(text, encoding="utf-8")
     out = folder / f"{PROBE}.out"
     env = {
         "WH_ACCESS_OUT": str(out),
         "WH_ACCESS_ADDED": json.dumps(mine),
+        "WH_ACCESS_REMOVED": json.dumps({c.path[cut:]: _cuts(c) for c in changes}),
         "WH_ACCESS_ROUTED": "\n".join(routed),
     }
     # The change's own tests first: they know the new endpoints best.
@@ -309,7 +353,7 @@ def _try(
 def measure(
     root: Path, tree: str, ctx: DiffContext, cfg: dict[str, Any], *, minutes: float = 5
 ) -> Access | None:
-    """None when the change touches no Django endpoint."""
+    """None when the change touches no Django or FastAPI endpoint."""
     services = load(root, cfg)
     changed = _views(services, ctx)
     ready = [s for s in services if s.rel in changed and s.python is not None]

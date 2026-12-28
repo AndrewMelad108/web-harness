@@ -204,7 +204,7 @@ DEFAULT_PROJECT: dict[str, Any] = {
         # auto (medium and large tasks), always, never.
         "mutation": "auto",
         "mutation_minutes": 3,  # the most time it may take
-        # Call every new or changed Django endpoint without a login and as another user.
+        # Call every new or changed endpoint without a login and as another user.
         "access": True,
         "access_public": [],  # addresses open on purpose, like "/api/shops/*"
     },

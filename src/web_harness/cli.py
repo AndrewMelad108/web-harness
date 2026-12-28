@@ -57,6 +57,7 @@ def cmd_task(args: argparse.Namespace) -> int:
             Size(args.size),
             on_dirty=args.on_dirty,
             pr=args.pr,
+            card=args.card or "",
         )
     elif action == "step":
         steps = {
@@ -1744,6 +1745,58 @@ def cmd_tickets(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_board(args: argparse.Namespace) -> int:
+    from .core import board
+
+    h = flow.Harness.open()
+    found = board.Board(h.paths)
+    action = args.board_action or "list"
+    data: object
+    if action == "list":
+        column = getattr(args, "column", "") or ""
+        data = found.cards(column)
+        text = board.describe(data, column)
+    elif action == "show":
+        data = found.get(args.card)
+        text = board.show(data)
+    elif action == "add":
+        notes = _text_arg(args.notes) if args.notes is not None else ""
+        data = found.add(args.title, notes=notes, column=args.column, kind=args.type)
+        text = f"Added {data['id']} to {board.COLUMNS[data['column']]}: {data['title']}"
+    elif action == "edit":
+        notes = _text_arg(args.notes) if args.notes is not None else None
+        if args.title is None and notes is None and args.type is None:
+            print("Nothing to change. Use --title, --notes or --type.")
+            return EXIT_FAIL
+        data = found.edit(args.card, title=args.title, notes=notes, kind=args.type)
+        text = f"Saved {data['id']}: {data['title']}"
+    elif action == "move":
+        data = found.move(args.cards, args.to)
+        text = f"Moved to {board.COLUMNS[args.to]}: " + ", ".join(c["id"] for c in data)
+    elif action == "remove":
+        data = found.remove(args.cards)
+        text = "Removed " + ", ".join(f"{c['id']} ({c['title']})" for c in data)
+    elif action == "clear":
+        data = found.clear(args.column)
+        label = board.COLUMNS[args.column]
+        text = (
+            f"Cleared {len(data)} card(s) from {label}." if data else f"{label} is already empty."
+        )
+    else:
+        try:
+            items = json.loads(sys.stdin.read())
+        except ValueError as exc:
+            print(f"Not valid JSON ({exc}). Nothing was imported.")
+            return EXIT_FAIL
+        data = found.import_items(items, tickets.tracker_name(args.source))
+        text = (
+            f"Added {data['added']}, updated {data['updated']}, moved {data['moved']}, "
+            f"unchanged {data['unchanged']}."
+        )
+    print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else text)
+    return EXIT_OK
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """Run the zero-token gates on the current changes (against HEAD, or the task's start)."""
     from .core import snapshot
@@ -2033,6 +2086,67 @@ class _Parser(argparse.ArgumentParser):
         super().__init__(*args, **{**kwargs, "allow_abbrev": False})
 
 
+BOARD_HELP = """\
+import reads a JSON list on stdin, one object per ticket:
+  [{"key": "SR-12", "title": "...", "status": "In progress", "type": "Bug",
+    "sprint": "...", "url": "https://...", "notes": "..."}]
+Only title is required. Use the tracker's own words for status: the board picks the column.
+Importing the same key again updates its card. Import at most 50 tickets at a time.
+
+To work on a card, start the task with it: web-harness task new "<title>" --card B3
+"""
+
+
+def _board_parser(sub: argparse._SubParsersAction) -> None:
+    from .core.board import COLUMNS, KINDS
+
+    columns = list(COLUMNS)
+    cmd = sub.add_parser(
+        "board",
+        help="this project's task board: backlog, to do, in progress, done",
+        epilog=BOARD_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cmd.add_argument("--column", choices=columns, help="show one column")
+    cmd.add_argument("--json", action="store_true")
+    cmd.set_defaults(func=cmd_board)
+    actions = cmd.add_subparsers(dest="board_action", metavar="<action>")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    listed = actions.add_parser("list", help="the whole board (default)", parents=[common])
+    listed.add_argument("--column", choices=columns, default=argparse.SUPPRESS)
+    show = actions.add_parser("show", help="one card", parents=[common])
+    show.add_argument("card")
+    add = actions.add_parser("add", help="add a card", parents=[common])
+    add.add_argument("title")
+    add.add_argument("--notes", help="details; '-' reads them from stdin")
+    add.add_argument("--column", choices=columns, default="todo")
+    add.add_argument("--type", choices=KINDS, default="task")
+    edit = actions.add_parser("edit", help="change a card's text", parents=[common])
+    edit.add_argument("card")
+    edit.add_argument("--title")
+    edit.add_argument("--notes", help="details; '-' reads them from stdin")
+    edit.add_argument("--type", choices=KINDS)
+    move = actions.add_parser("move", help="move cards to a column", parents=[common])
+    move.add_argument("cards", nargs="+", metavar="card")
+    move.add_argument("--to", choices=columns, required=True)
+    remove = actions.add_parser("remove", help="delete cards", parents=[common])
+    remove.add_argument("cards", nargs="+", metavar="card")
+    clear = actions.add_parser("clear", help="delete every card in a column", parents=[common])
+    clear.add_argument("column", choices=columns)
+    imported = actions.add_parser(
+        "import",
+        help="add or update cards from tickets (JSON on stdin)",
+        epilog=BOARD_HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        parents=[common],
+    )
+    imported.add_argument("input", nargs="?", choices=["-"], default="-")
+    imported.add_argument(
+        "--from", dest="source", default="", help="the tracker, like zoho-sprints or linear"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="web-harness",
@@ -2233,6 +2347,7 @@ def build_parser() -> argparse.ArgumentParser:
     tickets_cmd.add_argument("--custom", help="your own rule, for --language custom")
     tickets_cmd.add_argument("--clear", action="store_true", help="style: forget the saved style")
     tickets_cmd.set_defaults(func=cmd_tickets)
+    _board_parser(sub)
     ta_cmd = sub.add_parser(
         "test-accounts",
         aliases=["test-account"],
@@ -2350,6 +2465,7 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--request", help="the user's request; '-' reads it from stdin")
     new.add_argument("--on-dirty", choices=["continue", "abort"])
     new.add_argument("--pr", type=int, help="review this pull request (diff only)")
+    new.add_argument("--card", help="the board card this task works on, like B3")
     step = tsub.add_parser("step", help="run one step")
     step.add_argument("step", choices=["plan", "implement", "check", "qa"])
     run = tsub.add_parser("run", help="run the team until the task needs the user")

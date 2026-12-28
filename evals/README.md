@@ -9,7 +9,7 @@ web-harness eval run              # the real team; spends tokens, asks first
 web-harness eval report
 ```
 
-- `fixtures/`: the apps (React with TypeScript, Django). Each README names its planted bug.
+- `fixtures/`: the apps (React with TypeScript, Django, FastAPI). A README names the planted bug, if any.
 - `tasks/<id>/task.toml`: the request, the scripted answers and the checks.
 - `tasks/<id>/hidden/`: acceptance tests copied in after the team finished.
 - `tasks/<id>/defects/`, `solution.patch`: bad and good changes for `eval gates`.

@@ -10,11 +10,13 @@ size of the JavaScript sent to browsers is measured and compared with the last o
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import json
 import re
 import shutil
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -127,6 +129,18 @@ def refuse(package: JsPackage) -> str:
     return ""
 
 
+@contextlib.contextmanager
+def _kept(file: Path) -> Iterator[None]:
+    """Next.js writes this file again in every build. In a project that commits it, that would
+    look like an edit from outside the team."""
+    before = file.read_bytes() if file.is_file() else None
+    try:
+        yield
+    finally:
+        if before is not None and (not file.is_file() or file.read_bytes() != before):
+            file.write_bytes(before)
+
+
 def run(
     package: JsPackage, manager: str, paths: Paths, timeout_s: float, budget_kb: int = 0
 ) -> Built:
@@ -139,7 +153,8 @@ def run(
         built.notes.append(f"The production build did not run: {manager} was not found.")
         return built
     env = {**ENV, "CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0", "NODE_ENV": "production"}
-    out = proc.run([command, "run", "build"], cwd=package.dir, env=env, timeout=timeout_s)
+    with _kept(package.dir / "next-env.d.ts"):
+        out = proc.run([command, "run", "build"], cwd=package.dir, env=env, timeout=timeout_s)
     if out.timed_out:
         minutes = f"{timeout_s // 60:.0f}"
         built.problems.append(
@@ -197,6 +212,8 @@ def browser_js_size(package: JsPackage) -> int | None:
     total, seen = 0, False
     for folder in folders:
         for file in (package.dir / folder).rglob("*.js"):
+            if not file.is_file():  # Next.js names a folder after a route like /theme.js
+                continue
             seen = True
             total += len(gzip.compress(file.read_bytes(), 6))
     return total if seen else None

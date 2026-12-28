@@ -1,5 +1,5 @@
 """Who gets into a new endpoint: what the probe's report means, when it runs, and, where
-Django is installed, the real thing on a small project."""
+Django or FastAPI is installed, the real thing on a small project."""
 
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ from web_harness.platforms.python.project import PyService
 from .helpers import TempHomeTestCase, git, make_repo
 
 DJANGO = all(importlib.util.find_spec(name) for name in ("django", "rest_framework"))
+FASTAPI = all(
+    importlib.util.find_spec(name) for name in ("fastapi", "sqlalchemy", "httpx", "pytest")
+)
 EVAL = Path(__file__).parents[1] / "evals"
 
 
@@ -37,6 +40,15 @@ class ReadTests(unittest.TestCase):
     def read(self, *events: dict[str, Any], public: tuple[str, ...] = ()) -> access.Access:
         text = "\n".join(["half a line {", *map(json.dumps, events)])
         return access.read(text, PyService(Path("/app"), "api", "Django", ""), list(public))
+
+    def test_why_no_other_user_was_tried(self) -> None:
+        mocked = access.Endpoint("/zones/", "GET", "api.py", 3, "Zones")
+        mocked.tries = {"anonymous": ("refused", 403, "")}
+        alone = access.Endpoint("/old/", "GET", "api.py", 9, "Old")
+        alone.tries = {"nobody": ("refused", 401, "")}
+        said = access.Access([mocked, alone], has_logins=True).message
+        self.assertIn("as nobody who is in the database, so no other user: GET /zones/", said)
+        self.assertIn("answer from these with a login, so no other user: GET /old/", said)
 
     def test_an_open_endpoint(self) -> None:
         events = [
@@ -122,8 +134,8 @@ class RunTests(TempHomeTestCase):
         git(self.root, "-c", "user.name=T", "-c", "user.email=t@example.com",
             "commit", "-qm", "start")  # fmt: skip
 
-    def fixture(self) -> None:
-        fixture = EVAL / "fixtures/django-orders"
+    def fixture(self, name: str = "django-orders") -> None:
+        fixture = EVAL / "fixtures" / name
         for path in fixture.rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts:
                 target = self.root / path.relative_to(fixture)
@@ -245,6 +257,112 @@ class RunTests(TempHomeTestCase):
             self.assertEqual(item.tries["anonymous"][:2], ("refused", 401), result.message)
             self.assertEqual(item.tries["other"][0], who, result.message)
             git(self.root, "checkout", "-q", "orders/views.py")
+
+    def restore(self) -> None:
+        git(self.root, "checkout", "-q", ".")
+        git(self.root, "clean", "-fdq")
+
+    @unittest.skipUnless(FASTAPI, "needs FastAPI, SQLAlchemy, httpx and pytest")
+    def test_a_real_fastapi_project(self) -> None:
+        self.fixture("fastapi-orders")
+        task = EVAL / "tasks/fastapi-orders-cancel"
+        for patch, wanted in (
+            ("solution.patch", []),
+            ("defects/no-login.patch", ["Open without a login: GET /api/orders/{order_id} "]),
+            (
+                "defects/another-customer.patch",
+                ["Open to another user: POST /api/orders/{order_id}/cancel "],
+            ),
+        ):
+            self.restore()
+            git(self.root, "apply", str(task / patch))
+            result = self.measure()
+            assert result is not None
+            found = result.problems()[:-1]
+            self.assertEqual(len(found), len(wanted), result.message)
+            for line, text in zip(found, wanted, strict=True):
+                self.assertIn(text, line)
+            tries = {(e.method, who): e.tries[who][0] for e in result.endpoints for who in e.tries}
+            self.assertEqual(tries["POST", "anonymous"], "refused", result.message)
+            self.assertIn(("POST", "other"), tries, result.message)
+            self.assertEqual(result.untested, [], result.message)
+        self.restore()
+        git(self.root, "apply", str(task / "defects/no-test.patch"))
+        result = self.measure()
+        assert result is not None
+        self.assertEqual(result.problems(), [])
+        self.assertEqual(
+            [(e.method, e.route) for e in result.untested],
+            [("GET", "/api/orders/{order_id}"), ("POST", "/api/orders/{order_id}/cancel")],
+            result.message,
+        )
+
+    @unittest.skipUnless(FASTAPI, "needs FastAPI, SQLAlchemy, httpx and pytest")
+    def test_a_fastapi_login_that_goes_away(self) -> None:
+        self.fixture("fastapi-orders")
+        git(self.root, "apply", str(EVAL / "tasks/fastapi-orders-cancel/solution.patch"))
+        views = self.root / "app/orders.py"
+        views.write_text(
+            views.read_text().replace(
+                "def show_order(order_id: int, user: CurrentUser, db: Db):\n"
+                "    return find_mine(db, user, order_id)\n",
+                "def show_order(\n    order_id: int,\n    user: CurrentUser,\n    db: Db,\n):\n"
+                "    order = db.get(Order, order_id)\n    return order\n",
+            )
+        )
+        self.commit()
+        views.write_text(views.read_text().replace("    user: CurrentUser,\n", ""))
+        result = self.measure()
+        assert result is not None
+        self.assertEqual([e.view for e in result.open], ["show_order"], result.message)
+
+    @unittest.skipUnless(FASTAPI, "needs FastAPI, SQLAlchemy, httpx and pytest")
+    def test_fastapi_tests_that_pretend_the_login(self) -> None:
+        self.fixture("fastapi-orders")
+        fixtures = self.root / "tests/conftest.py"
+        old = '    client.cookies.set("session", mona.session_token)\n'
+        self.assertIn(old, fixtures.read_text())
+        pretend = "    app.dependency_overrides[get_current_user] = lambda: mona\n"
+        fixtures.write_text(
+            fixtures.read_text()
+            .replace(old, pretend)
+            .replace("from app.main", "from app.deps import get_current_user\nfrom app.main")
+        )
+        self.commit()
+        patch = EVAL / "tasks/fastapi-orders-cancel/defects/another-customer.patch"
+        git(self.root, "apply", str(patch))
+        result = self.measure()
+        assert result is not None
+        self.assertEqual([e.view for e in result.crossed], ["cancel_order"], result.message)
+        for item in result.endpoints:
+            self.assertEqual(item.tries["anonymous"][:2], ("refused", 401), result.message)
+
+    @unittest.skipUnless(FASTAPI, "needs FastAPI, SQLAlchemy, httpx and pytest")
+    def test_fastapi_requests_at_the_same_time(self) -> None:
+        self.fixture("fastapi-orders")
+        patch = EVAL / "tasks/fastapi-orders-cancel/defects/another-customer.patch"
+        git(self.root, "apply", str(patch))
+        write = "tests/test_together.py"
+        (self.root / write).write_text(
+            "import asyncio\n\nimport httpx\n\nfrom app.main import app\n\n\n"
+            "def test_two_at_once(signed_in, mona, lamp):\n"
+            "    async def both():\n"
+            "        cookies = {'session': 'mona-session'}\n"
+            "        web = httpx.ASGITransport(app=app)\n"
+            "        async with httpx.AsyncClient(\n"
+            "            transport=web, base_url='http://test', cookies=cookies\n"
+            "        ) as client:\n"
+            "            url = f'/api/orders/{lamp.id}/cancel'\n"
+            "            return await asyncio.gather(client.post(url), client.post(url))\n\n"
+            "    assert [a.status_code for a in asyncio.run(both())] == [200, 200]\n"
+        )
+        (self.root / "tests/test_orders.py").unlink()
+        with mock.patch.object(access, "tests_in_copy", side_effect=access.tests_in_copy) as run:
+            result = self.measure()
+        assert result is not None
+        self.assertEqual([e.view for e in result.crossed], ["cancel_order"], result.message)
+        self.assertEqual(result.notes, [])
+        self.assertIn(write, run.call_args.args[2])
 
 
 if __name__ == "__main__":

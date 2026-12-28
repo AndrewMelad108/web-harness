@@ -1,0 +1,36 @@
+# Golden task: a rule that must hold on both ways to get a hold (booking, and the waiting
+# list), and must leave alone what only looks like one: a hold that ran out, a paid lesson, a
+# package. The zero-token checks cannot see a missed way; the hidden test does.
+fixture = "fastapi-lessons"
+platform = "python"
+type = "feature"
+size = "M"
+title = "Limit unpaid holds"
+request = """
+Some students hold many lesson times at once and never pay, so nobody else can book them. A
+student may have at most two unpaid holds at the same time. One more is refused with 409 and
+the detail "too_many_holds".
+"""
+answers = """
+The limit is for each student, wherever the hold comes from. A hold that ran out does not count,
+and neither does a paid lesson. Lessons booked with a package are not limited.
+"""
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 45
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_eval_holds.py"]
+
+[[verify]]
+about = "the existing tests still pass"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_lessons.py"]
+
+[[defect]]
+patch = "defects/limit-not-proved.patch"
+level = "weak"
+expect = "db.scalar(unpaid) > MAX_HOLDS"
+about = "the right code, but its test goes far past the limit, so a limit of three passes too"

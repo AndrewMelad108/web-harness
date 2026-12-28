@@ -1,0 +1,94 @@
+diff --git a/app/booking.py b/app/booking.py
+index 5c67412..c17f0df 100644
+--- a/app/booking.py
++++ b/app/booking.py
+@@ -3,7 +3,7 @@
+ from datetime import datetime, timedelta
+ 
+ from fastapi import HTTPException
+-from sqlalchemy import and_, or_, select
++from sqlalchemy import and_, func, or_, select
+ from sqlalchemy.orm import Session
+ 
+ from . import messages
+@@ -11,6 +11,7 @@ from .clock import now
+ from .models import Lesson, Package, Role, Status, User, WaitingEntry
+ 
+ HOLD = timedelta(minutes=15)
++MAX_HOLDS = 2  # unpaid lessons that one student may hold at the same time
+ 
+ 
+ def is_taken(db: Session, tutor: User, starts_at: datetime) -> bool:
+@@ -44,7 +45,18 @@ def confirm(db: Session, lesson: Lesson) -> None:
+     messages.lesson_confirmed(db, lesson)
+ 
+ 
++def limit_holds(db: Session, student: User) -> None:
++    unpaid = select(func.count(Lesson.id)).where(
++        Lesson.student_id == student.id,
++        Lesson.status == Status.held,
++        Lesson.hold_expires_at > now(),
++    )
++    if db.scalar(unpaid) >= MAX_HOLDS:
++        raise HTTPException(status_code=409, detail="too_many_holds")
++
++
+ def hold(db: Session, student: User, tutor_id: int, starts_at: datetime) -> Lesson:
++    limit_holds(db, student)
+     lesson = new_lesson(db, student, tutor_id, starts_at)
+     lesson.hold_expires_at = now() + HOLD
+     return lesson
+@@ -66,6 +78,7 @@ def book_with_package(
+ 
+ 
+ def take_from_waiting_list(db: Session, student: User, entry: WaitingEntry) -> Lesson:
++    limit_holds(db, student)
+     lesson = Lesson(
+         student=student,
+         tutor=entry.tutor,
+diff --git a/tests/test_lessons.py b/tests/test_lessons.py
+index 66f7a1e..539f738 100644
+--- a/tests/test_lessons.py
++++ b/tests/test_lessons.py
+@@ -3,7 +3,7 @@ from datetime import timedelta
+ import pytest
+ 
+ from app.clock import now
+-from app.models import WaitingEntry
++from app.models import Lesson, WaitingEntry
+ 
+ 
+ @pytest.fixture
+@@ -71,3 +71,32 @@ def test_a_tutor_changes_the_meeting_room(signed_in, sara):
+     link = "https://zoom.us/j/555666777"
+     room = signed_in(sara).put("/api/me/meeting-room", json={"meeting_room": link})
+     assert room.json()["meeting_room"] == link
++
++
++@pytest.fixture
++def many_holds(db, mona, sara):
++    """mona holds three lessons."""
++    for day in range(10, 13):
++        db.add(
++            Lesson(
++                student_id=mona.id,
++                tutor_id=sara.id,
++                starts_at=now() + timedelta(days=day),
++                hold_expires_at=now() + timedelta(minutes=10),
++            )
++        )
++    db.commit()
++
++
++def test_too_many_holds_are_refused(signed_in, mona, sara, many_holds, times):
++    lesson = {"tutor_id": sara.id, "starts_at": times[0]}
++    refused = signed_in(mona).post("/api/lessons", json=lesson)
++    assert (refused.status_code, refused.json()["detail"]) == (409, "too_many_holds")
++
++
++def test_the_waiting_list_has_the_same_limit(signed_in, db, mona, sara, many_holds):
++    starts_at = now() + timedelta(days=4)
++    entry = WaitingEntry(student_id=mona.id, tutor_id=sara.id, starts_at=starts_at)
++    db.add(entry)
++    db.commit()
++    assert signed_in(mona).post(f"/api/waiting-list/{entry.id}/take").status_code == 409

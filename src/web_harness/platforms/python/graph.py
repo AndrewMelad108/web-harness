@@ -34,6 +34,13 @@ class PyGraph:
         for path in sorted(self.files):
             for target in self.imports(path):
                 self.users.setdefault(target, set()).add(path)
+        # pytest gives the fixtures of a conftest.py to the tests next to it and below: they
+        # reach the app through its `client`, and import nothing.
+        for path in self.files:
+            if path.rsplit("/", 1)[-1] == "conftest.py":
+                folder = path.removesuffix("conftest.py")
+                tests = {p for p in self.files if is_test(p) and p.startswith(folder)}
+                self.users.setdefault(path, set()).update(tests)
 
     def imports(self, path: str) -> set[str]:
         try:
@@ -58,18 +65,24 @@ class PyGraph:
         found.discard(path)
         return found
 
-    def tests_for(self, changed: list[str]) -> list[str]:
-        """Test files, the nearest first, up to MAX_DEPTH imports away."""
+    def _distances(self, changed: list[str], limit: int) -> dict[str, int]:
+        """Every file that reaches a changed one, and how many imports away it is."""
         distance = {path: 0 for path in changed if path in self.files}
         queue = deque(distance)
         while queue:
             path = queue.popleft()
-            if distance[path] >= MAX_DEPTH:
+            if distance[path] >= limit:
                 continue
             for user in sorted(self.users.get(path, ())):
                 if user not in distance:
                     distance[user] = distance[path] + 1
                     queue.append(user)
+        return distance
+
+    def tests_for(self, changed: list[str]) -> list[str]:
+        """Test files, the nearest first, up to MAX_DEPTH imports away, or as far as it takes
+        when none is that near."""
+        distance = self._distances(changed, MAX_DEPTH)
         found = [path for path in distance if is_test(path)]
         for path in changed:  # app/views.py: app/tests/test_views.py, app/tests/views/...
             stem = path.rsplit("/", 1)[-1].removesuffix(".py")
@@ -85,4 +98,7 @@ class PyGraph:
         if not found:  # Django reaches a view through its URL, not through an import
             folders = {path.rsplit("/", 1)[0] + "/" for path in changed if "/" in path}
             found = [p for p in self.files if is_test(p) and p.startswith(tuple(folders))]
+        if not found:  # service, router, main.py, conftest.py, test: more than MAX_DEPTH
+            distance = self._distances(changed, len(self.files))
+            found = [path for path in distance if is_test(path)]
         return sorted(found, key=lambda p: (distance.get(p, 9), p))

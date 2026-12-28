@@ -7,6 +7,21 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Task board, from mobile-harness: every project has Backlog, To do, In progress and Done in the
+  virtual office. Add and drag cards, ask the Lead to add or move them, and give a card to the
+  team with Start: it follows the task to Done. **Import tasks** has the Lead bring your tickets
+  from Zoho Sprints, Linear, Jira or another tracker; importing again updates the same cards and
+  never changes the tracker. Delete several cards at once, clear a column, and undo a delete.
+  `web-harness board` does the same in the terminal, and `web-harness task new --card B3` links
+  a task to its card. See [Task board](docs/board.md).
+- A web address that is checked by a part of its text (`url.startswith("https://zoom.us")`,
+  `host.endswith("zoom.us")`, `"zoom.us" in url`) is flagged, in Python and JavaScript: another
+  site can pass.
+- Three harder golden tasks on a new fixture, `fastapi-lessons`, where a rule must hold in more
+  than one place.
+- Access check for FastAPI, with SQLAlchemy sync or async: the other user takes the place of
+  what `get_current_user` returns, and the database is put back after each try. A login that a
+  change only deletes is found too.
 - Access check: every Django endpoint that a change adds or touches is called again without a
   login and as another user, with the requests of the project's own tests. What lets them in
   goes back to the Implementer once, then to QA and the report. A new endpoint that no test
@@ -24,6 +39,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
+- The guard treats the project's ticket server, and any server named after a tracker, like your
+  own connections: every tool that does more than read asks you first.
+- In the office, a Claude Code Lead can read tickets from the project's tracker servers.
 - The guard acts only in projects you set up, and for the agents web-harness starts. It used
   to act in every session on the computer, and left a `.web-harness` folder behind.
 - `web-harness` options must be written in full: `--comm` is no longer read as `--commit`.
@@ -31,6 +49,34 @@ and the project uses [Semantic Versioning](https://semver.org/).
   less for it.
 
 ### Fixed
+- A changed service behind a router runs the tests of the API. In a FastAPI project with a
+  service, a router, `main.py` and a `conftest.py`, the tests were one step too far, so none ran
+  and the test strength said that no test reaches the file.
+- Flake8 problems in a folder that the project excludes, such as `*/migrations/`, no longer
+  count.
+- Django models that had no migration before the change are noted, not blamed on the change.
+- False alarms that ten large open source projects showed, all of them critical:
+  - a password still to fill in (`postgres:[YOUR-PASSWORD]@localhost`) and `token-123` are not
+    secrets
+  - a hook in `app/**/page.tsx` is fine where pages are not server components, as in React Router
+  - the `eval` of another object, such as Redis's `client.eval(script)`, does not run text as code
+  - a list of the migrations (`ORDER`, `max_migration.txt`, `atlas.sum`) is not a migration
+  - a deleted helper in a test folder is a warning, not a deleted test, and an empty
+    `__init__.py` is nothing
+- A guide in Markdown that names `@ts-ignore` or `catch {}` is no longer reported as code.
+- A browser storage key that only moved, to a constant or to a shared file, is no longer
+  reported as removed, and one that is gone is reported once, not in every file.
+- The names of storage keys (`ACCESS_TOKEN: "auth.AccessToken"`) and examples such as
+  `user:pass@localhost` are no longer taken for secrets.
+- A project that does not depend on TypeScript, such as an Astro site, is no longer stopped by
+  a deprecated option in its `tsconfig.json`; its code is checked instead.
+- A production build of a Next.js app with a route like `/theme.js` no longer stops the task:
+  Next.js names a folder after it, and the bundle size was read from it as a file.
+- The production build of a Next.js app that commits `next-env.d.ts` no longer stops the task:
+  Next.js writes that file again, and it looked like an edit from outside the team.
+- Tests that reach the app only through a fixture in `conftest.py`, like a FastAPI `client`, run
+  when the app changes. No import led to them, so no test ran.
+- Two tests of the model lists no longer fail on a computer that has the Antigravity CLI.
 - The guard reads a command as the shell does, so a command inside quotes, `eval`, `timeout`,
   `if`, `find -exec`, a variable or a here document is judged like any other. It also sees
   `echo x>file`, `sed -Ei`, `cat .en*`, `$HOME`, `cd`, `gh api -XDELETE`, `git -c alias.x=...`,
