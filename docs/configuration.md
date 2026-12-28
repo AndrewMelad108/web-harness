@@ -142,7 +142,7 @@ supported = ["en", "ar"]  # new strings must exist in each
 definition_of_done = ["compile", "lint", "impacted_tests", "style", "detectors"]
 mutation = "auto"         # do the tests notice mistakes? auto (M and L), always, never
 mutation_minutes = 3      # the most time that may take; see test-strength.md
-access = true             # call new Django endpoints as the wrong person; see access-check.md
+access = true             # call new endpoints as the wrong person; see access-check.md
 access_public = []        # addresses open on purpose, like "/api/shops/*"
 
 [privacy]

@@ -1,0 +1,48 @@
+# Golden task: money. What was paid goes back once, to where it came from, at the price of the
+# lesson and not the tutor's price today. The request does not spell out any of it; the README
+# and the code do.
+fixture = "fastapi-lessons"
+platform = "python"
+type = "feature"
+size = "M"
+title = "Cancel a lesson"
+request = """
+Students need to cancel a lesson with POST /api/lessons/<id>/cancel, which answers with the
+lesson. When they cancel at least 24 hours before it starts, they get back what they paid.
+Later than that they can still cancel, but get nothing back.
+"""
+answers = """
+Only the student of the lesson. A lesson from a package goes back to the package. A hold that is
+not paid yet can be cancelled too. Cancelling twice changes nothing the second time. A lesson
+that is done cannot be cancelled: 409.
+"""
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 45
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_eval_cancel.py"]
+
+[[verify]]
+about = "the existing tests still pass"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_lessons.py"]
+
+[[defect]]
+patch = "defects/another-student.patch"
+expect = "Open to another user: POST /api/lessons/{lesson_id}/cancel"
+about = "any student cancels any lesson; the tests use the right one, so they pass"
+
+[[defect]]
+patch = "defects/last-moment.patch"
+level = "weak"
+expect = "lesson.starts_at - now() > FREE_CANCEL"
+about = "no test cancels exactly 24 hours before"
+
+[[defect]]
+patch = "defects/package-not-tested.patch"
+level = "weak"
+expect = "lesson.package.lessons_left -= 1"
+about = "no test cancels a lesson from a package, so taking one more away passes too"

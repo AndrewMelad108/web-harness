@@ -151,6 +151,32 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("test file was deleted", text)
         self.assertIn("snapshot, reference image or lint baseline", text)
 
+    def test_a_deleted_helper_is_not_a_deleted_test(self) -> None:
+        helper = "export const startServer = async () => spawn('node', ['server.js']);\n"
+        self.write("e2e/support/server.ts", helper)
+        self.write(
+            "e2e/support/checks.ts", "export const ok = (r) => expect(r.status).toBe(200);\n"
+        )
+        self.write("e2e/login.ts", "test('opens', async () => { await login(); });\n")
+        self.write("e2e/orders.feature", "Feature: Orders\n  Scenario: Cancel\n")
+        self.write("tests/__init__.py", "")
+        self.write("tests/conftest.py", "import pytest\n")
+        self.base = snapshot.write_tree(self.root)
+        gone = ("support/server.ts", "support/checks.ts", "login.ts", "orders.feature")
+        for path in (*(f"e2e/{name}" for name in gone), "tests/__init__.py", "tests/conftest.py"):
+            (self.root / path).unlink()
+        found = {f.file: f.severity.value for f in self.findings("test-tampering")}
+        self.assertEqual(
+            found,
+            {
+                "e2e/support/server.ts": "warning",
+                "e2e/support/checks.ts": "critical",
+                "e2e/login.ts": "critical",
+                "e2e/orders.feature": "critical",
+                "tests/conftest.py": "critical",
+            },
+        )
+
     def test_weaker_checks_and_silenced_errors(self) -> None:
         self.write(
             "vitest.config.ts",
@@ -165,6 +191,12 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("coverage limit went from 80 to 50", text)
         self.assertIn("lint or type check was suppressed", text)
         self.assertIn("silently ignored", text)
+
+    def test_a_guide_about_code_is_not_code(self) -> None:
+        self.write("docs/rules.md", "- No `catch {}`, no `@ts-ignore`, no `eslint-disable`.\n")
+        text = self.messages()
+        self.assertNotIn("suppressed", text)
+        self.assertNotIn("silently ignored", text)
 
     # ---- data ----------------------------------------------------------------------------
 
@@ -191,6 +223,18 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("a required column with no default", text)
         self.assertIn("An existing migration was edited", text)
 
+    def test_a_list_of_migrations_is_not_a_migration(self) -> None:
+        lists = ("db/migrations/ORDER", "shop/migrations/max_migration.txt", "migrations/atlas.sum")
+        for path in lists:
+            self.write(path, "0001_init\n")
+        self.write("db/migrations/0001_init.ts", "export const up = 1;\n")
+        self.base = snapshot.write_tree(self.root)
+        for path in lists:
+            self.write(path, "0001_init\n0002_note\n")
+        self.assertEqual(self.findings("data-migration"), [])
+        self.write("db/migrations/0001_init.ts", "export const up = 2;\n")
+        self.assertIn("An existing migration was edited", self.messages("data-migration"))
+
     def test_renamed_browser_storage_key(self) -> None:
         self.write("src/cart.ts", "export const read = () => localStorage.getItem('cart');\n")
         git(self.root, "add", "-A")
@@ -198,6 +242,26 @@ class DetectorTests(DetectorTestCase):
         self.base = snapshot.write_tree(self.root)
         self.write("src/cart.ts", "export const read = () => localStorage.getItem('basket');\n")
         self.assertIn('storage key "cart" was renamed', self.messages("data-migration"))
+
+    def test_a_storage_key_that_only_moved(self) -> None:
+        for name in ("a", "b", "c"):
+            self.write(f"src/{name}.ts", f"export const {name} = localStorage.getItem('lang');\n")
+        self.write("src/dir.ts", "export const dir = localStorage.getItem('page.dir');\n")
+        self.write("src/shared.ts", "export const read = () => localStorage.getItem('page.dir');\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "keys")
+        self.base = snapshot.write_tree(self.root)
+        # to a constant, and to a file that already read it
+        self.write("src/keys.ts", "export const KEYS = { LANG: 'lang' };\n")
+        for name in ("a", "b", "c"):
+            self.write(
+                f"src/{name}.ts", f"export const {name} = localStorage.getItem(KEYS.LANG);\n"
+            )
+        self.write("src/dir.ts", "export { read as dir } from './shared';\n")
+        self.assertNotIn("storage key", self.messages("data-migration"))
+        # gone from all three files: said once
+        self.write("src/keys.ts", "export const KEYS = { LANG: 'locale' };\n")
+        self.assertEqual(self.messages("data-migration").count('storage key "lang"'), 1)
 
     # ---- release and stack -----------------------------------------------------------------
 
@@ -282,6 +346,11 @@ class DetectorTests(DetectorTestCase):
         cases = {
             "<p dangerouslySetInnerHTML={{ __html: body }} />": "Raw HTML",
             "const r = eval(text);": "Text is run as code",
+            "eval(text);": "Text is run as code",
+            "window.eval(text);": "Text is run as code",
+            "globalThis?.eval(text);": "Text is run as code",
+            "const all = [...eval(text)];": "Text is run as code",
+            "const f = new Function(text);": "Text is run as code",
             "localStorage.setItem('token', t);": "login token",
             "return this.sanitizer.bypassSecurityTrustHtml(text);": "Angular's cleaning",
             "const trust = this.dom['bypassSecurityTrustUrl'](link);": "Angular's cleaning",
@@ -301,9 +370,52 @@ class DetectorTests(DetectorTestCase):
             "db.$queryRaw`select ${id}`;",
             "const k = process.env.STRIPE_SECRET;",
             "medieval(text);",
+            "await this.client.eval(SCRIPT, 1, key);",
+            "const n = await page.$eval('h1', (e) => e.textContent);",
         ):
             self.write("src/bad.tsx", line + "\n")
             self.assertEqual(self.messages("web-security"), "", line)
+
+    def test_a_web_address_checked_by_a_part_of_it(self) -> None:
+        cases = {
+            "src/link.ts": (
+                "if (url.startsWith('https://zoom.us')) open(url);",
+                "return new URL(link).hostname.endsWith('zoom.us');",
+                "const ok = meetingUrl.toLowerCase().includes('zoom.us');",
+                "const ok = (url ?? '').includes('zoom.us');",
+            ),
+            "app/links.py": (
+                'return link.startswith("https://zoom.us")',
+                'return urlsplit(link).hostname.endswith("zoom.us")',
+                'if "zoom.us" not in data.meeting_url:',
+                'return (urlsplit(link).hostname or "").endswith("zoom.us")',
+                'return link.startswith(\n    ("https://zoom.us", "https://us02web.zoom.us")\n)',
+            ),
+        }
+        for path, lines in cases.items():
+            for line in lines:
+                self.write(path, line + "\n")
+                self.assertIn("by a part of its text", self.messages("web-security"), line)
+            self.write(path, "\n")
+        right = {
+            "src/link.ts": (
+                "if (url.startsWith('https://zoom.us/')) open(url);",
+                "const ok = host === 'zoom.us' || host.endsWith('.zoom.us');",
+                "if (url.endsWith('report.pdf')) download(url);",
+                "const ok = ['zoom.us'].includes(host);",
+                "if (url.startsWith('http://localhost')) mock();",
+            ),
+            "app/links.py": (
+                'return host == "zoom.us" or host.endswith(".zoom.us")',
+                'if not link.startswith("https://"):',
+                'if "zoom.us" in allowed_hosts:',
+                'if "index.html" in url:',
+            ),
+        }
+        for path, lines in right.items():
+            for line in lines:
+                self.write(path, line + "\n")
+                self.assertEqual(self.messages("web-security"), "", line)
 
     def test_server_and_client_code(self) -> None:
         self.write(
@@ -339,6 +451,24 @@ class DetectorTests(DetectorTestCase):
             "  const user = await requireUser();\n  await del(user, id);\n}\n",
         )
         self.assertNotIn("actions.ts", self.messages("server-client"))
+
+    def test_a_page_is_a_server_component_only_in_next(self) -> None:
+        page = (
+            "import { useRef } from 'react';\n"
+            "export default function Page() {\n  const r = useRef(0);\n  return r.current;\n}\n"
+        )
+        router = {"dependencies": {"react-router": "^7"}, "devDependencies": {"vite": "^7"}}
+        both = {"dependencies": {"next": "^16"}, "devDependencies": {"vite": "^7"}}
+        self.write(
+            "apps/web/package.json", json.dumps({"devDependencies": {"@react-router/dev": "7"}})
+        )
+        self.write("apps/admin/package.json", json.dumps(router))
+        self.write("apps/docs/package.json", json.dumps(both))
+        self.write("apps/shop/package.json", json.dumps({"name": "shop"}))  # Next.js is in the root
+        for app in ("web", "admin", "docs", "shop"):
+            self.write(f"apps/{app}/app/orders/page.tsx", page)
+        found = {f.file for f in self.findings("server-client")}
+        self.assertEqual(found, {"apps/docs/app/orders/page.tsx", "apps/shop/app/orders/page.tsx"})
 
     # ---- architecture --------------------------------------------------------------------
 

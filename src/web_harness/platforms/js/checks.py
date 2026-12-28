@@ -89,6 +89,7 @@ PRETTY_LINE = re.compile(
 SVELTE_LINE = re.compile(
     r"^\d+ ERROR (?P<file>\"(?:[^\"\\]|\\.)*\") (?P<line>\d+):(?P<col>\d+) (?P<msg>\".*\")$"
 )
+DEPRECATED = re.compile(r"TS51(?:01|07): .*\"ignoreDeprecations\": \"(?P<version>[\d.]+)\"")
 TSC_GLOBAL = re.compile(r"^error (?P<code>TS\d+): (?P<msg>.*)$")
 GITHUB_LINE = re.compile(
     r"^::(?P<level>error|warning|notice) (?P<props>[^:]*(?::(?!:)[^:]*)*)::(?P<msg>.*)$"
@@ -408,6 +409,13 @@ def typecheck(
             if "TS6379" in text:  # a composite project cannot turn incremental off
                 info = str(Path(folder) / "tsbuildinfo")
                 argv = [*argv[:-2], "--tsBuildInfoFile", info]
+                out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
+                text = out.stdout + "\n" + out.stderr
+            old = DEPRECATED.search(text)
+            if old and command == "tsc" and "typescript" not in package.deps:
+                # The project never type checks itself: an old option is not its error, and
+                # with it tsc stops before it reads the code.
+                argv = [*argv, "--ignoreDeprecations", old["version"]]
                 out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
                 text = out.stdout + "\n" + out.stderr
             if out.timed_out:

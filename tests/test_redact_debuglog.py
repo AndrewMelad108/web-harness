@@ -55,6 +55,11 @@ class RedactTests(unittest.TestCase):
             'const STRIPE = "sk_live_' + "4eC39HqLyjWDarjtT1zdp7dc" + '";',
             "Authorization: Bearer abc123def456ghi",
             "https://bob:s3cret@example.com/repo.git",
+            'ACCESS_TOKEN: "auth.x7Kq29vLmPz4"',
+            'demo_password = "Shop-Demo-2026"',
+            'password = "password-123"',
+            'token: "token-1234567890"',
+            "postgresql://postgres:Tr0ub4dor@localhost:5432/postgres",
         ):
             self.assertTrue(looks_like_secret(line), line)
         for line in (
@@ -65,6 +70,14 @@ class RedactTests(unittest.TestCase):
             'url = uri("https://${user}:${token}@maven.example.com")',
             'password = "changeme123"',
             "STRIPE_SECRET_KEY=sk_test_" + "x" * 24,
+            'ACCESS_TOKEN: "auth.AccessToken",',
+            'REFRESH_TOKEN: "auth.RefreshToken"',
+            "Authorization: Bearer eyJ0eXAiOiJKV1Qi...",
+            "DATABASE_URL=postgres://user:pass@localhost:5432/mydb",
+            "const DIRECT = 'postgresql://postgres:[YOUR-DATABASE-PASSWORD]@localhost:5432/db'",
+            "'postgresql://postgres.[TENANT_ID]:[YOUR-DATABASE-PASSWORD]@localhost:6543/db'",
+            "token: 'token-123',",
+            'api_key = "test-api-key-1"',
         ):
             self.assertFalse(looks_like_secret(line), line)
 

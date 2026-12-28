@@ -53,6 +53,16 @@ _CODE_CHARS = frozenset("()[]{}$\"'<>")
 _CONSTANT = re.compile(r"^[A-Z][A-Z0-9_]*$")  # API_KEY: a reference, not a value
 _DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)+$")  # BuildConfig.API_KEY, it.token
 _FILE_NAME = re.compile(r"^[\w\-]+(?:\.[A-Za-z]{2,10})+$")  # local.properties
+_WORDS = re.compile(r"^[A-Za-z]+(?:[.:][A-Za-z]+)+$")  # auth.AccessToken: a name, not a value
+_ANY_PASSWORD = re.compile(r"(?i)^(?:pass|password|passwd|pwd|secret)@?$")  # user:pass@host
+# postgres://me:[YOUR-PASSWORD]@host: a place to fill in. A real password has "[" escaped there.
+_TO_FILL_IN = re.compile(r"^\[[A-Za-z][A-Za-z_\-]*\]@?$")
+# "token-123" in a test. Only for tokens: a computer makes them, but a person may well choose
+# "password-123".
+_NUMBERED_TOKEN = re.compile(
+    r"(?i)^(?:(?:test|fake|mock|my|old|new|valid|invalid|expired|access|refresh|auth|session|"
+    r"captcha|csrf|api|user)[_\-])*(?:token|key)[_\-]\d{1,3}$"
+)
 _PLACEHOLDER = re.compile(
     r"(?i)changeme|change_me|your[_\-]|example|placeholder|dummy|sample|xxxx|redacted|<[^>]*>"
 )
@@ -81,7 +91,9 @@ def _strong(value: str) -> bool:
     text, _ = _value_text(value)
     if not _maskable(value) or len(text) < 8 or "*" in text or "/" in text[:1]:
         return False
-    if _FILE_NAME.match(text) or _PLACEHOLDER.search(text):
+    if _FILE_NAME.match(text) or _WORDS.match(text) or _PLACEHOLDER.search(text):
+        return False
+    if _NUMBERED_TOKEN.match(text):
         return False
     has_digit = any(c.isdigit() for c in text)
     has_letter = any(c.isalpha() for c in text)
@@ -111,8 +123,14 @@ def looks_like_secret(line: str) -> bool:
                 continue  # "Basic implementation" is prose; real tokens contain digits
             if pattern is _STRIPE and _PLACEHOLDER.search(found):
                 continue  # sk_test_xxxxxxxxxxxxxxxx in .env.example
-            if pattern is _URL_PASSWORD and found.split(":")[-1].startswith(("$", "{", "%")):
-                continue  # https://${user}:${token}@host reads the values from elsewhere
+            if pattern is _AUTH_HEADER and found.endswith("..."):
+                continue  # Bearer eyJ0eXAi...: a shortened example
+            if pattern is _URL_PASSWORD:
+                password = found.split(":")[-1]
+                if password.startswith(("$", "{", "%")) or _ANY_PASSWORD.match(password):
+                    continue  # https://${user}:${token}@host reads the values from elsewhere
+                if _TO_FILL_IN.match(password):
+                    continue
             return True
     return any(_strong(m.group("value")) for m in _ASSIGNMENT.finditer(line))
 

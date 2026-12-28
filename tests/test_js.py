@@ -169,6 +169,8 @@ class FakeNode:
             return result("", 1 if failed else 0)
         if argv[0] == "/bin/npm":
             write(self.root, {"dist/assets/app.js": "export const a = 1;\n" * 2000})
+            write(self.root, {"dist/theme.js/route.js": ""})  # a route like /theme.js
+            write(self.root, {"next-env.d.ts": "// for the build\n"})
             return self.built
         raise AssertionError(f"unexpected command {argv}")
 
@@ -618,6 +620,25 @@ class RunTests(ShopCase):
         self.assertEqual(outcome.status, "ENVIRONMENT")
         self.assertIn("TS5083", outcome.problems[0].message)
 
+    def test_an_old_option_in_a_project_that_never_type_checks(self) -> None:
+        old = (
+            "tsconfig.json(4,5): error TS5101: Option 'baseUrl' is deprecated and will stop "
+            "functioning in TypeScript 7.0. Specify compilerOption "
+            '\'"ignoreDeprecations": "6.0"\' to silence this error.\n'
+        )
+        write(self.root, {"src/price.ts": "export const price = 2;\n"})
+        self.fake.tsc = old
+        self.check(("compile",))
+        runs = [c for c in self.fake.calls if "--ignoreDeprecations" in c]
+        self.assertEqual(runs, [], "its own TypeScript says so to the project too")
+        package = json.loads((self.root / "package.json").read_text(encoding="utf-8"))
+        for deps in ("dependencies", "devDependencies"):
+            package.get(deps, {}).pop("typescript", None)
+        write(self.root, {"package.json": json.dumps(package)})
+        self.check(("compile",))
+        runs = [c for c in self.fake.calls if "--ignoreDeprecations" in c]
+        self.assertEqual([c[-2:] for c in runs], [["--ignoreDeprecations", "6.0"]])
+
     def test_lint_counts_on_added_lines_and_parse_errors(self) -> None:
         write(
             self.root,
@@ -746,10 +767,12 @@ class RunTests(ShopCase):
     def test_the_production_build(self) -> None:
         package = {**PACKAGE, "version": "2"}
         write(self.root, {"package.json": json.dumps(package, indent=2)})
+        write(self.root, {"next-env.d.ts": "// for dev\n"})
         outcome = self.check()
         self.assertEqual(outcome.status, "PASS", outcome.problems)
         self.assertEqual(self.fake.calls[-1], ["/bin/npm", "run", "build"])
         self.assertTrue(any("of JavaScript (gzip)" in n for n in outcome.notes), outcome.notes)
+        self.assertEqual((self.root / "next-env.d.ts").read_text(), "// for dev\n")
         self.fake.built = result(
             'src/App.tsx (2:7): "missing" is not exported by "src/cart.ts"\nerror during build:\n',
             1,

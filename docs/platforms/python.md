@@ -29,7 +29,7 @@ For each service a change touches:
 | Django | `manage.py check` | any error |
 | Migrations | `makemigrations --check --dry-run`, when a model changed | a model change without its migration |
 | Tests | pytest, else `manage.py test` | a failing test |
-| [Access](../access-check.md) | new and changed Django endpoints, called without a login and as another user | nothing by itself: the Implementer is asked once (also for a test, when a new endpoint has none), then QA and you see it |
+| [Access](../access-check.md) | new and changed Django and FastAPI endpoints, called without a login and as another user | nothing by itself: the Implementer is asked once (also for a test, when a new endpoint has none), then QA and you see it |
 
 **Which tests run:** the test files that changed, then the ones that import a changed
 module, then the ones that reach it through other modules, up to three imports away and at

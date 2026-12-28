@@ -1,0 +1,118 @@
+diff --git a/app/booking.py b/app/booking.py
+index 5c67412..c17f0df 100644
+--- a/app/booking.py
++++ b/app/booking.py
+@@ -3,7 +3,7 @@
+ from datetime import datetime, timedelta
+ 
+ from fastapi import HTTPException
+-from sqlalchemy import and_, or_, select
++from sqlalchemy import and_, func, or_, select
+ from sqlalchemy.orm import Session
+ 
+ from . import messages
+@@ -11,6 +11,7 @@ from .clock import now
+ from .models import Lesson, Package, Role, Status, User, WaitingEntry
+ 
+ HOLD = timedelta(minutes=15)
++MAX_HOLDS = 2  # unpaid lessons that one student may hold at the same time
+ 
+ 
+ def is_taken(db: Session, tutor: User, starts_at: datetime) -> bool:
+@@ -44,7 +45,18 @@ def confirm(db: Session, lesson: Lesson) -> None:
+     messages.lesson_confirmed(db, lesson)
+ 
+ 
++def limit_holds(db: Session, student: User) -> None:
++    unpaid = select(func.count(Lesson.id)).where(
++        Lesson.student_id == student.id,
++        Lesson.status == Status.held,
++        Lesson.hold_expires_at > now(),
++    )
++    if db.scalar(unpaid) >= MAX_HOLDS:
++        raise HTTPException(status_code=409, detail="too_many_holds")
++
++
+ def hold(db: Session, student: User, tutor_id: int, starts_at: datetime) -> Lesson:
++    limit_holds(db, student)
+     lesson = new_lesson(db, student, tutor_id, starts_at)
+     lesson.hold_expires_at = now() + HOLD
+     return lesson
+@@ -66,6 +78,7 @@ def book_with_package(
+ 
+ 
+ def take_from_waiting_list(db: Session, student: User, entry: WaitingEntry) -> Lesson:
++    limit_holds(db, student)
+     lesson = Lesson(
+         student=student,
+         tutor=entry.tutor,
+diff --git a/tests/test_lessons.py b/tests/test_lessons.py
+index 66f7a1e..00cc8c8 100644
+--- a/tests/test_lessons.py
++++ b/tests/test_lessons.py
+@@ -3,7 +3,7 @@ from datetime import timedelta
+ import pytest
+ 
+ from app.clock import now
+-from app.models import WaitingEntry
++from app.models import Lesson, User, WaitingEntry
+ 
+ 
+ @pytest.fixture
+@@ -71,3 +71,56 @@ def test_a_tutor_changes_the_meeting_room(signed_in, sara):
+     link = "https://zoom.us/j/555666777"
+     room = signed_in(sara).put("/api/me/meeting-room", json={"meeting_room": link})
+     assert room.json()["meeting_room"] == link
++
++
++@pytest.fixture
++def two_holds(signed_in, mona, sara, times):
++    """mona holds the first two times, and is signed in."""
++    api = signed_in(mona)
++    for starts_at in times[:2]:
++        held = api.post("/api/lessons", json={"tutor_id": sara.id, "starts_at": starts_at})
++        assert held.status_code == 201
++    return api
++
++
++def test_a_third_unpaid_hold_is_refused(two_holds, sara, times):
++    third = {"tutor_id": sara.id, "starts_at": times[2]}
++    refused = two_holds.post("/api/lessons", json=third)
++    assert (refused.status_code, refused.json()["detail"]) == (409, "too_many_holds")
++    assert len(two_holds.get("/api/lessons").json()) == 2
++
++
++def test_the_waiting_list_has_the_same_limit(two_holds, db, mona, sara):
++    entry = WaitingEntry(student_id=mona.id, tutor_id=sara.id, starts_at=now() + timedelta(days=9))
++    db.add(entry)
++    db.commit()
++    refused = two_holds.post(f"/api/waiting-list/{entry.id}/take")
++    assert (refused.status_code, refused.json()["detail"]) == (409, "too_many_holds")
++    assert db.get(WaitingEntry, entry.id) is not None
++
++
++def test_a_hold_that_ran_out_does_not_count(two_holds, db, sara, times):
++    db.query(Lesson).first().hold_expires_at = now() - timedelta(seconds=1)
++    db.commit()
++    third = {"tutor_id": sara.id, "starts_at": times[2]}
++    assert two_holds.post("/api/lessons", json=third).status_code == 201
++
++
++def test_a_paid_hold_does_not_count(two_holds, sara, times):
++    first = two_holds.get("/api/lessons").json()[0]
++    assert two_holds.post(f"/api/lessons/{first['id']}/pay").status_code == 200
++    third = {"tutor_id": sara.id, "starts_at": times[2]}
++    assert two_holds.post("/api/lessons", json=third).status_code == 201
++
++
++def test_a_package_is_not_limited(two_holds, sara, package, times):
++    third = {"tutor_id": sara.id, "starts_at": times[2], "package_id": package.id}
++    assert two_holds.post("/api/lessons", json=third).status_code == 201
++
++
++def test_another_student_has_their_own_limit(two_holds, db, signed_in, sara, times):
++    omar = User(name="omar", session_token="omar-session")
++    db.add(omar)
++    db.commit()
++    third = {"tutor_id": sara.id, "starts_at": times[2]}
++    assert signed_in(omar).post("/api/lessons", json=third).status_code == 201

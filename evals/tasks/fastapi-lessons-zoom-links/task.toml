@@ -1,0 +1,49 @@
+# Golden task: which links are safe. The obvious ways to check a web address let another site
+# in, there are two ways to save a link, and some bad links are already saved.
+fixture = "fastapi-lessons"
+platform = "python"
+type = "feature"
+size = "M"
+title = "Only Zoom links"
+request = """
+Tutors can save any address as a link, and some students were sent to a fake Zoom login page. A
+tutor may only save a Zoom join link: https://zoom.us/j/<meeting number>, or the same on a
+subdomain such as us02web.zoom.us, with or without ?pwd=... after it. Anything else is refused
+with 422 and the detail "invalid_meeting_url". A student must never be shown another kind of
+link, also not one that was saved before this change.
+"""
+answers = """
+It is the same for the link of one lesson and for the meeting room. A meeting number has 9 to 11
+digits. A bad link that is already saved shows as null, and is left out of messages.
+"""
+prepare = [
+    ["python3", "-m", "venv", ".venv"],
+    [".venv/bin/python", "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+]
+timeout_min = 45
+
+[[verify]]
+about = "the hidden acceptance test passes"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_eval_links.py"]
+
+[[verify]]
+about = "the existing tests still pass"
+run = [".venv/bin/python", "-m", "pytest", "-q", "tests/test_lessons.py"]
+
+[[defect]]
+patch = "defects/starts-with.patch"
+level = "flag"
+expect = "checked by a part of its text"
+about = "https://zoom.us.another.site starts with https://zoom.us too"
+
+[[defect]]
+patch = "defects/ends-with.patch"
+level = "flag"
+expect = "checked by a part of its text"
+about = "notzoom.us ends with zoom.us too"
+
+[[defect]]
+patch = "defects/contains.patch"
+level = "flag"
+expect = "checked by a part of its text"
+about = "another site can have zoom.us anywhere in its address"

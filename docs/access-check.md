@@ -1,8 +1,8 @@
 # Access check
 
 A test logs in as the right person, so it passes even when anybody else gets in too. After
-the checks pass, the harness calls every Django endpoint that the change added or touched
-again, as the wrong person:
+the checks pass, the harness calls every Django or FastAPI endpoint that the change added or
+touched again, as the wrong person:
 
 - **without a login**
 - **as another user** of the same kind: same groups, same type of profile, other data. When
@@ -36,6 +36,24 @@ test is enough for `PUT` and `PATCH`.
 Function views, class-based views, and Django REST framework's views, ViewSets and
 `@api_view` all work, with pytest-django or `manage.py test`.
 
+## On FastAPI
+
+FastAPI has no user of its own, so the check looks at what your project uses:
+
+- **Who is logged in** is what a dependency returns that reads the caller's cookie, header or
+  token, like `get_current_user(request) -> User`. The other user is a copy of that row, put in
+  its place the way `app.dependency_overrides` does. Role checks that build on it, like
+  `require_roles(...)`, run for real.
+- **Tests that pretend the login** with `app.dependency_overrides[get_current_user]` work too:
+  a try without a login puts the real dependency back.
+- **The database** is put back when the project uses SQLAlchemy 2 or SQLModel, sync or async:
+  a try works on one connection that never commits. A session that a test shares with the app
+  gets a savepoint.
+- **A login that somebody removed** is found too, also when the change only deletes the line, and
+  so are changed `APIRouter(...)` and `include_router(...)` calls.
+
+It needs pytest, and tests that call the app with `TestClient` or httpx's `AsyncClient`.
+
 ## What happens when somebody gets in
 
 The Implementer is asked once, apart from the question about missing tests: refuse it on the server and add a test, or say that it is
@@ -65,7 +83,13 @@ test's own run with that test's mocks, and without a network: only this computer
 
 ## Limits
 
-- Django only for now. Next.js, Express, FastAPI and Flask endpoints are not tried.
+- Django and FastAPI only for now. Next.js, Express and Flask endpoints are not tried.
+- FastAPI: a login that a middleware or the endpoint itself checks, and not a dependency, is
+  tried without a login only. A change to the login dependency alone tries no endpoint. Without
+  SQLAlchemy, a try that changes data is not put back, and nobody knows whose data an answer is.
+- FastAPI: a request that changes data runs a few times inside its test, so a mock that counts
+  its calls or gives one answer only can make that test fail. That happens in the copy, and is
+  not reported.
 - Tests that call a view directly (`RequestFactory`, `APIRequestFactory`) are not seen; use
   the test client.
 - A user is only another user. Roles that live in a token, or two people of one company, are

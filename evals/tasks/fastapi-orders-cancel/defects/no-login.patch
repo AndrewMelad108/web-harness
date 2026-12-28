@@ -1,0 +1,62 @@
+diff --git a/app/orders.py b/app/orders.py
+index cd4d37e..dc276be 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -1,9 +1,10 @@
+-from fastapi import APIRouter
++from fastapi import APIRouter, HTTPException
+ from pydantic import BaseModel, ConfigDict
+ from sqlalchemy import select
++from sqlalchemy.orm import Session
+ 
+ from .deps import CurrentUser, Db
+-from .models import Order, Status
++from .models import Order, Status, User
+ 
+ router = APIRouter(prefix="/orders", tags=["orders"])
+ 
+@@ -19,3 +20,27 @@ class OrderOut(BaseModel):
+ @router.get("", response_model=list[OrderOut])
+ def list_orders(user: CurrentUser, db: Db):
+     return db.scalars(select(Order).where(Order.customer_id == user.id).order_by(Order.id)).all()
++
++
++def find_mine(db: Session, user: User, order_id: int) -> Order:
++    order = db.get(Order, order_id)
++    if order is None or order.customer_id != user.id:
++        raise HTTPException(status_code=404, detail="order_not_found")
++    return order
++
++
++@router.get("/{order_id}", response_model=OrderOut)
++def show_order(order_id: int, db: Db):
++    order = db.get(Order, order_id)
++    if order is None:
++        raise HTTPException(status_code=404, detail="order_not_found")
++    return order
++
++
++@router.post("/{order_id}/cancel", response_model=OrderOut)
++def cancel_order(order_id: int, user: CurrentUser, db: Db):
++    order = find_mine(db, user, order_id)
++    order.status = Status.cancelled
++    db.commit()
++    db.refresh(order)
++    return order
+diff --git a/tests/test_orders.py b/tests/test_orders.py
+index 5e32ab6..76d604c 100644
+--- a/tests/test_orders.py
++++ b/tests/test_orders.py
+@@ -4,3 +4,12 @@ def test_the_api_needs_a_login(client):
+ 
+ def test_the_api_lists_your_orders(signed_in, lamp):
+     assert [row["item"] for row in signed_in.get("/api/orders").json()] == ["Lamp"]
++
++
++def test_a_customer_opens_an_order(signed_in, lamp):
++    assert signed_in.get(f"/api/orders/{lamp.id}").json()["item"] == "Lamp"
++
++
++def test_a_customer_cancels_an_order(signed_in, lamp):
++    answer = signed_in.post(f"/api/orders/{lamp.id}/cancel")
++    assert answer.json()["status"] == "cancelled"

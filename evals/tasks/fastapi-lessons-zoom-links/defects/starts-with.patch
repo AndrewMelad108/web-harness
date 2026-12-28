@@ -1,0 +1,140 @@
+diff --git a/app/account.py b/app/account.py
+index 519eb1c..c5be7b3 100644
+--- a/app/account.py
++++ b/app/account.py
+@@ -2,6 +2,7 @@ from fastapi import APIRouter
+ from pydantic import BaseModel, ConfigDict
+ from sqlalchemy import select
+ 
++from . import links
+ from .deps import CurrentTutor, CurrentUser, Db
+ from .models import Message
+ 
+@@ -33,6 +34,6 @@ def list_messages(user: CurrentUser, db: Db) -> list[str]:
+ 
+ @router.put("/meeting-room", response_model=AccountOut)
+ def change_meeting_room(data: RoomIn, tutor: CurrentTutor, db: Db):
+-    tutor.meeting_room = data.meeting_room
++    tutor.meeting_room = links.checked(data.meeting_room)
+     db.commit()
+     return tutor
+diff --git a/app/booking.py b/app/booking.py
+index 5c67412..bbd3bd2 100644
+--- a/app/booking.py
++++ b/app/booking.py
+@@ -6,7 +6,7 @@ from fastapi import HTTPException
+ from sqlalchemy import and_, or_, select
+ from sqlalchemy.orm import Session
+ 
+-from . import messages
++from . import links, messages
+ from .clock import now
+ from .models import Lesson, Package, Role, Status, User, WaitingEntry
+ 
+@@ -40,7 +40,7 @@ def new_lesson(db: Session, student: User, tutor_id: int, starts_at: datetime) -
+ def confirm(db: Session, lesson: Lesson) -> None:
+     lesson.status = Status.confirmed
+     lesson.hold_expires_at = None
+-    lesson.meeting_url = lesson.tutor.meeting_room
++    lesson.meeting_url = links.safe(lesson.tutor.meeting_room)
+     messages.lesson_confirmed(db, lesson)
+ 
+ 
+diff --git a/app/lessons.py b/app/lessons.py
+index 5d6a2f0..0c506b9 100644
+--- a/app/lessons.py
++++ b/app/lessons.py
+@@ -1,11 +1,11 @@
+ from datetime import datetime
+ 
+ from fastapi import APIRouter, HTTPException
+-from pydantic import BaseModel, ConfigDict, NaiveDatetime
++from pydantic import BaseModel, ConfigDict, NaiveDatetime, field_validator
+ from sqlalchemy import or_, select
+ from sqlalchemy.orm import Session
+ 
+-from . import booking, messages
++from . import booking, links, messages
+ from .deps import CurrentTutor, CurrentUser, Db
+ from .models import Lesson, Status, User, WaitingEntry
+ 
+@@ -32,6 +32,11 @@ class LessonOut(BaseModel):
+     price: int
+     meeting_url: str | None
+ 
++    @field_validator("meeting_url")
++    @classmethod
++    def only_safe_links(cls, link: str | None) -> str | None:
++        return links.safe(link)
++
+ 
+ def find_booked(db: Session, student: User, lesson_id: int) -> Lesson:
+     lesson = db.get(Lesson, lesson_id)
+@@ -79,7 +84,7 @@ def change_link(lesson_id: int, data: LinkIn, tutor: CurrentTutor, db: Db):
+     lesson = db.get(Lesson, lesson_id)
+     if lesson is None or lesson.tutor_id != tutor.id:
+         raise HTTPException(status_code=404, detail="lesson_not_found")
+-    lesson.meeting_url = data.meeting_url
++    lesson.meeting_url = links.checked(data.meeting_url)
+     messages.link_changed(db, lesson)
+     db.commit()
+     return lesson
+diff --git a/app/links.py b/app/links.py
+new file mode 100644
+index 0000000..cbacc02
+--- /dev/null
++++ b/app/links.py
+@@ -0,0 +1,22 @@
++"""The links that students get: Zoom join links only."""
++
++from fastapi import HTTPException
++
++MAX_LENGTH = 500  # the size of the columns
++
++
++def is_zoom_join_link(link: str) -> bool:
++    return len(link) <= MAX_LENGTH and link.startswith(
++        ("https://zoom.us", "https://us02web.zoom.us")
++    )
++
++
++def checked(link: str) -> str:
++    if not is_zoom_join_link(link):
++        raise HTTPException(status_code=422, detail="invalid_meeting_url")
++    return link
++
++
++def safe(link: str | None) -> str | None:
++    """A saved link, if it may be shown: links from before the check can be anything."""
++    return link if link and is_zoom_join_link(link) else None
+diff --git a/tests/test_lessons.py b/tests/test_lessons.py
+index 66f7a1e..f50fb09 100644
+--- a/tests/test_lessons.py
++++ b/tests/test_lessons.py
+@@ -71,3 +71,26 @@ def test_a_tutor_changes_the_meeting_room(signed_in, sara):
+     link = "https://zoom.us/j/555666777"
+     room = signed_in(sara).put("/api/me/meeting-room", json={"meeting_room": link})
+     assert room.json()["meeting_room"] == link
++
++
++BAD_LINKS = ["", "https://zoom-login.example/j/123456789"]
++
++
++@pytest.mark.parametrize("link", BAD_LINKS)
++def test_only_zoom_join_links_are_accepted(signed_in, sara, paid, link):
++    api = signed_in(sara)
++    for refused in (
++        api.put(f"/api/lessons/{paid.id}/link", json={"meeting_url": link}),
++        api.put("/api/me/meeting-room", json={"meeting_room": link}),
++    ):
++        assert (refused.status_code, refused.json()["detail"]) == (422, "invalid_meeting_url")
++
++
++def test_a_link_from_before_the_check_is_not_shown(signed_in, db, mona, sara, paid, times):
++    paid.meeting_url = sara.meeting_room = "https://zoom-login.example/j/123456789"
++    db.commit()
++    api = signed_in(mona)
++    held = api.post("/api/lessons", json={"tutor_id": sara.id, "starts_at": times[0]}).json()
++    assert api.post(f"/api/lessons/{held['id']}/pay").json()["meeting_url"] is None
++    assert [row["meeting_url"] for row in api.get("/api/lessons").json()] == [None, None]
++    assert api.get("/api/me/messages").json() == ["Your lesson with sara is confirmed."]

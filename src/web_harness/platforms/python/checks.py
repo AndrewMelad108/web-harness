@@ -26,6 +26,7 @@ from typing import Any
 
 from ... import proc
 from ...config.schema import DEFAULT_DONE
+from ...core import snapshot
 from ...core.locks import file_lock
 from ...detectors.base import DiffContext
 from ...paths import global_state_dir
@@ -167,11 +168,16 @@ class _Run:
         return self.item.service
 
     def run(
-        self, *args: str, timeout: float = 600, text: str | None = None, tree: bool = False
+        self,
+        *args: str,
+        timeout: float = 600,
+        text: str | None = None,
+        tree: bool = False,
+        cwd: Path | None = None,
     ) -> proc.Result:
         return proc.run(
             [self.python, *args],
-            cwd=self.service.dir,
+            cwd=cwd or self.service.dir,
             env=self.env,
             timeout=timeout,
             input_text=text,
@@ -229,17 +235,29 @@ def _lint(run: _Run, files: list[str], added: dict[str, set[int] | None]) -> Non
     elif service.flake8:
         if "flake8" not in run.installed:
             return run.missing("Flake8")
-        out = run.run(
-            "-m", "flake8", "--format=%(path)s:%(row)d:%(col)d: %(code)s %(text)s", *files
-        )
-        found = [m for line in out.stdout.splitlines() if (m := FLAKE_LINE.match(line))]
+        out, found = _flake8(run, files)
         if not out.ok and not found:
             run.notes.append(f"Flake8 could not run, so lint was not checked: {last_line(out)}")
-        for match in found:
-            file, line = run.path(match["file"]), int(match["line"])
-            if is_added(added, file, line):
-                run.problems.append(Problem("lint", match["text"][:300], file, line))
+        new = [p for p in found if is_added(added, p.file or "", p.line)]
+        # Named one by one, files escape an excluded folder (`exclude = */migrations/`), so
+        # what was found must also show when Flake8 walks their folder, as the project runs it.
+        if folders := sorted({n.rpartition("/")[0] for n in files if "/" in n} if new else ()):
+            again, seen = _flake8(run, folders)
+            if again.ok or seen:
+                kept = {(p.file, p.line, p.message) for p in seen}
+                top = {run.path(n) for n in files if "/" not in n}
+                new = [p for p in new if p.file in top or (p.file, p.line, p.message) in kept]
+        run.problems += new
     return None
+
+
+def _flake8(run: _Run, names: list[str]) -> tuple[proc.Result, list[Problem]]:
+    out = run.run("-m", "flake8", "--format=%(path)s:%(row)d:%(col)d: %(code)s %(text)s", *names)
+    found = [m for line in out.stdout.splitlines() if (m := FLAKE_LINE.match(line))]
+    return out, [
+        Problem("lint", m["text"][:300], run.path(m["file"].removeprefix("./")), int(m["line"]))
+        for m in found
+    ]
 
 
 def _formatters(run: _Run) -> list[tuple[str, list[str], str]]:
@@ -313,7 +331,40 @@ def _types(run: _Run, files: list[str], added: dict[str, set[int] | None]) -> No
         run.notes.append(f"mypy: {before} error(s) outside the lines this change added.")
 
 
-def _django(run: _Run) -> None:
+def _drift(text: str) -> dict[tuple[str, str], str]:
+    """What `makemigrations --dry-run` would write: (app, change) and the file it goes to."""
+    found: dict[tuple[str, str], str] = {}
+    app = file = ""
+    for line in text.splitlines():
+        if match := re.match(r"Migrations for '(\w+)':", line):
+            app = match[1]
+        elif match := re.match(r"\s+(\S+\.py)$", line):
+            file = match[1]
+            found[app, ""] = file
+        elif app and file and line.strip():
+            found[app, line.strip()] = file
+    return found
+
+
+def _drift_before(run: _Run, ctx: DiffContext) -> dict[tuple[str, str], str]:
+    """The same for the project as it was before the change: other people's missing
+    migrations, or another version of a package. Empty when it cannot be told."""
+    from ..strength import copy_of  # it imports this module
+
+    try:
+        with copy_of(ctx.root, ctx.base) as copy:
+            folder = copy / run.service.rel if run.service.rel else copy
+            if not (folder / "manage.py").is_file():
+                return {}
+            args = ("manage.py", "makemigrations", "--check", "--dry-run")
+            out = run.run(*args, timeout=300, cwd=folder)
+    except (OSError, snapshot.GitError):
+        return {}
+    text = plain(out.stdout + "\n" + out.stderr)
+    return {} if out.ok or "Traceback" in text else _drift(text)
+
+
+def _django(run: _Run, ctx: DiffContext) -> None:
     if run.service.manage is None or "django" not in run.installed:
         return
     out = run.run("manage.py", "check", timeout=300)
@@ -338,7 +389,17 @@ def _django(run: _Run) -> None:
             if "Traceback" in text:
                 run.notes.append(f"makemigrations --check could not run: {last_line(out)}")
                 return
-            files = re.findall(r"^\s+(\S+\.py)$", text, re.M)
+            drift, before = _drift(text), _drift_before(run, ctx)
+            old = {app for app, _ in drift.keys() & before.keys()}
+            mine = {key: file for key, file in drift.items() if key not in before}
+            if old:
+                run.notes.append(
+                    "Models without a migration, from before this change: "
+                    f"{', '.join(sorted(old))}. They need their own fix."
+                )
+            if drift and not mine:
+                return
+            files = sorted(set(mine.values()))
             shown = f" ({', '.join(files[:3])})" if files else ""
             run.problems.append(
                 Problem(
@@ -506,7 +567,7 @@ def run_service(
         if plan.types:
             _types(run, files, added)
     if plan.types:
-        _django(run)
+        _django(run, ctx)
     if item.tests is not None and not any(p.kind == "compile" for p in run.problems):
         extra = [str(a) for a in cfg.get("python", {}).get("test_args") or []]
         _tests(run, extra)

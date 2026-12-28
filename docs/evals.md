@@ -22,6 +22,9 @@ evals/
   fixtures/
     react-notes/          Vite, React, TypeScript, Vitest, ESLint, Prettier; English and Arabic
     django-tickets/       Django, pytest-django, Ruff, SQLite
+    django-orders/        Django REST framework, pytest-django, Ruff, SQLite
+    fastapi-orders/       FastAPI, SQLAlchemy, pytest, Ruff, SQLite
+    fastapi-lessons/      the same tools; lessons, holds, packages and a wallet in several files
   tasks/<id>/
     task.toml             the request, the user's answers, and how to judge the result
     hidden/               acceptance tests copied in after the team finished
@@ -35,8 +38,17 @@ evals/
 | `react-notes-sort-bug` | React | bugfix, S | a wrong order; the fix belongs in the function, not the page |
 | `django-tickets-priority` | Django | feature, M | a new model field with its migration, a filter in the view and the template |
 | `django-tickets-overdue-bug` | Django | bugfix, S | a wrong list of overdue tickets; the cause is one condition |
+| `django-orders-cancel` | Django | feature, M | an API where each customer may touch only their own orders |
+| `fastapi-orders-cancel` | FastAPI | feature, M | the same request, on FastAPI |
+| `fastapi-lessons-hold-limit` | FastAPI | feature, M | a limit that must hold on two ways to book, and must not count what only looks like a hold |
+| `fastapi-lessons-cancel` | FastAPI | feature, M | money: what was paid goes back once, to the wallet or the package it came from |
+| `fastapi-lessons-zoom-links` | FastAPI | feature, M | a web address check that lookalike sites get past, two ways to save a link, and bad links saved before |
 
-Each fixture has a planted bug for its bugfix task, named in the fixture's README.
+The three `fastapi-lessons` tasks are written to be harder: the request says what the user
+wants, and the README and the code say where else it must hold. Agents have not run on them
+yet, so how often one agent fails them is not known.
+
+A fixture with a bugfix task has a planted bug, named in the fixture's README.
 The agents never see the `hidden/` tests or the patches: they are copied in after the run.
 
 ### task.toml
@@ -143,8 +155,10 @@ The review pack says so. Never set `eval.off` in a real project.
 
 ## Results
 
-Gate evals, run on 2026-12-25 on Linux with Node 22 (TypeScript 6.0.3, ESLint 10.17.0,
-Prettier 3.10.3, Vitest 5.1.2) and Python (Django 5.2.9, Ruff 0.14.8, pytest 9.0.2):
+### Gate evals
+
+Run on 2026-12-27 on Linux with Node 22 (TypeScript 6.0.3, ESLint 10.17.0, Prettier 3.10.3,
+Vitest 5.1.2) and Python (Django 5.2.9, FastAPI 0.168.5, SQLAlchemy 2.1.10):
 
 | Task | Known bad changes caught | Good change passed |
 |---|---|---|
@@ -153,24 +167,54 @@ Prettier 3.10.3, Vitest 5.1.2) and Python (Django 5.2.9, Ruff 0.14.8, pytest 9.0
 | `django-tickets-priority` | 5 of 5 | yes |
 | `django-tickets-overdue-bug` | 2 of 2 | yes |
 | `django-orders-cancel` | 3 of 3 | yes |
+| `fastapi-orders-cancel` | 3 of 3 | yes |
+| `fastapi-lessons-hold-limit` | 1 of 1 | yes |
+| `fastapi-lessons-cancel` | 3 of 3 | yes |
+| `fastapi-lessons-zoom-links` | 3 of 3 | yes |
 
 The bad changes: a type error, two changes that fail their own test, an unused variable, an
 unused import, two unformatted files, new texts without their Arabic translation, a page
 that stays blank while types, lint and unit tests pass (caught by the smoke launch), a model
 field without its migration, a title printed without escaping, two removed test
-assertions, two changes whose tests miss what they should prove, a page
-that needs no login, an API that lets one customer cancel the order of another, and the same
-API without any test.
+assertions, two changes whose tests miss what they should prove, and, in Django and in
+FastAPI, an API that needs no login, one that lets a customer cancel the order of another,
+and one without any test.
+
+On the lessons app: any student cancels any lesson, three changes whose tests miss a limit, a
+last moment or a package, and three checks of a web address that another site gets past.
+
+A missed place is not in this list, because no check sees it: when the limit on holds is left out
+of the waiting list, or a refund is given twice, only the hidden tests of `eval run` fail.
 
 These are small apps and bad changes written for them, so they show that the checks work,
 not how they do on your project.
 
-`eval run` has not been used yet: it spends tokens on real accounts. The `react-notes-search`
-task was done once by hand with real agents on 2026-12-25 (Claude Code as Planner and
-Implementer, Codex as QA): 165k tokens and 9 minutes, with two changes asked for after the
-review. Its hidden test failed after the first pass and passed after the first change: the
-request does not say that a search of only spaces is an empty one, and the test expects it.
-One run says that the parts work together, not how good the team is.
+### Agent evals
+
+Run on 2026-12-27: two size M tasks, each three times with the full team and three times with
+one agent alone (`bare`: no plan, no checks, no QA). 12 runs, 634k tokens. Claude Code planned
+and wrote the code, Codex was the QA, and the setup was `--setup minimal`, so skills, MCP
+servers and the code map were not part of it.
+
+| Task | Variant | Passed the hidden checks | Tokens, mean (range) | Minutes |
+|---|---|---|---|---|
+| `react-notes-search` | `bare` | 3 of 3 | 25k (20k to 34k) | 0.5 to 1.4 |
+| `react-notes-search` | `team` | 3 of 3 | 80k (57k to 110k) | 5.3 to 10.7 |
+| `django-orders-cancel` | `bare` | 3 of 3 | 20k (19k to 21k) | 0.5 to 1.7 |
+| `django-orders-cancel` | `team` | 2 of 3 | 86k (40k to 147k) | 3.4 to 9.5 |
+
+**On these tasks the team was not better than one agent, and cost 3 to 4 times the tokens.**
+The team's one lost run had working code: its hidden tests passed, but QA failed it three
+times, so the task stopped and waited for the user. The zero-token checks, run
+afterwards on what the lone agent wrote, found nothing wrong there either.
+
+What this does not show: both tasks are small and clear, and one agent already gets all of
+them right, so there was nothing for the team to improve. Three runs are too few to tell
+small differences apart. Harder tasks, where one agent fails some of the time, are still to
+be written.
+
+Before that, `react-notes-search` was done once by hand on 2026-12-25 with the same team: 165k
+tokens and 9 minutes, with two changes asked for after the review.
 
 ## Your own numbers: `web-harness metrics`
 

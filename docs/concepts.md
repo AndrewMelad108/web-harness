@@ -53,8 +53,8 @@ the change really did. Two rules hold in every efficiency mode:
 - A risk always gets QA. In `fast` mode the zero-token gates may stand in for QA on a
   small or medium task, but only while no risk was found.
 
-After the checks pass, new Django endpoints are called without a login and as another user
-(the [access check](access-check.md)).
+After the checks pass, new Django and FastAPI endpoints are called without a login and as
+another user (the [access check](access-check.md)).
 
 After the checks pass on a medium or large task, the harness also measures the
 [test strength](test-strength.md): do the tests notice deliberate mistakes in the change?

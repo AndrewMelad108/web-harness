@@ -1,0 +1,124 @@
+diff --git a/app/booking.py b/app/booking.py
+index 5c67412..165b297 100644
+--- a/app/booking.py
++++ b/app/booking.py
+@@ -11,6 +11,7 @@ from .clock import now
+ from .models import Lesson, Package, Role, Status, User, WaitingEntry
+ 
+ HOLD = timedelta(minutes=15)
++FREE_CANCEL = timedelta(hours=24)  # later than this, nothing is given back
+ 
+ 
+ def is_taken(db: Session, tutor: User, starts_at: datetime) -> bool:
+@@ -87,3 +88,18 @@ def pay(db: Session, lesson: Lesson) -> None:
+         raise HTTPException(status_code=402, detail="wallet_too_low")
+     lesson.student.wallet -= lesson.price
+     confirm(db, lesson)
++
++
++def cancel(lesson: Lesson) -> None:
++    if lesson.status == Status.cancelled:
++        return
++    if lesson.status == Status.done or lesson.starts_at <= now():
++        raise HTTPException(status_code=409, detail="lesson_is_over")
++    in_time = lesson.starts_at - now() >= FREE_CANCEL
++    if lesson.status == Status.confirmed and in_time:
++        if lesson.package:
++            lesson.package.lessons_left += 1
++        else:
++            lesson.student.wallet += lesson.price
++    lesson.status = Status.cancelled
++    lesson.hold_expires_at = None
+diff --git a/app/lessons.py b/app/lessons.py
+index 5d6a2f0..402ca91 100644
+--- a/app/lessons.py
++++ b/app/lessons.py
+@@ -74,6 +74,14 @@ def pay_lesson(lesson_id: int, user: CurrentUser, db: Db):
+     return lesson
+ 
+ 
++@router.post("/lessons/{lesson_id}/cancel", response_model=LessonOut)
++def cancel_lesson(lesson_id: int, user: CurrentUser, db: Db):
++    lesson = find_booked(db, user, lesson_id)
++    booking.cancel(lesson)
++    db.commit()
++    return lesson
++
++
+ @router.put("/lessons/{lesson_id}/link", response_model=LessonOut)
+ def change_link(lesson_id: int, data: LinkIn, tutor: CurrentTutor, db: Db):
+     lesson = db.get(Lesson, lesson_id)
+diff --git a/tests/test_lessons.py b/tests/test_lessons.py
+index 66f7a1e..b930da0 100644
+--- a/tests/test_lessons.py
++++ b/tests/test_lessons.py
+@@ -3,7 +3,7 @@ from datetime import timedelta
+ import pytest
+ 
+ from app.clock import now
+-from app.models import WaitingEntry
++from app.models import Status, User, WaitingEntry
+ 
+ 
+ @pytest.fixture
+@@ -71,3 +71,60 @@ def test_a_tutor_changes_the_meeting_room(signed_in, sara):
+     link = "https://zoom.us/j/555666777"
+     room = signed_in(sara).put("/api/me/meeting-room", json={"meeting_room": link})
+     assert room.json()["meeting_room"] == link
++
++
++def test_cancelling_in_time_gives_the_money_back_once(signed_in, mona, sara, paid, db):
++    sara.lesson_price = 30_000  # what sara asks today is not what mona paid
++    db.commit()
++    api = signed_in(mona)
++    for _ in range(2):
++        cancelled = api.post(f"/api/lessons/{paid.id}/cancel")
++        assert cancelled.json()["status"] == "cancelled"
++        assert api.get("/api/me").json()["wallet"] == 70_000
++
++
++@pytest.mark.parametrize(("seconds", "wallet"), [(0, 70_000), (-1, 50_000)])
++def test_the_last_moment_to_get_the_money_back(signed_in, mona, paid, monkeypatch, seconds, wallet):
++    moment = paid.starts_at - timedelta(hours=24, seconds=seconds)
++    monkeypatch.setattr("app.booking.now", lambda: moment)
++    api = signed_in(mona)
++    assert api.post(f"/api/lessons/{paid.id}/cancel").json()["status"] == "cancelled"
++    assert api.get("/api/me").json()["wallet"] == wallet
++
++
++def test_cancelling_gives_a_package_its_lesson_back(signed_in, db, mona, package, paid):
++    paid.package = package
++    db.commit()
++    api = signed_in(mona)
++    assert api.post(f"/api/lessons/{paid.id}/cancel").status_code == 200
++    db.refresh(package)
++    assert package.lessons_left == 4
++    assert api.get("/api/me").json()["wallet"] == 50_000
++
++
++def test_cancelling_a_hold_gives_nothing_back(signed_in, mona, sara, times):
++    api = signed_in(mona)
++    lesson = {"tutor_id": sara.id, "starts_at": times[0]}
++    held = api.post("/api/lessons", json=lesson).json()
++    assert api.post(f"/api/lessons/{held['id']}/cancel").json()["status"] == "cancelled"
++    assert api.get("/api/me").json()["wallet"] == 50_000
++    assert api.post("/api/lessons", json=lesson).status_code == 201
++
++
++def test_a_lesson_that_is_over_cannot_be_cancelled(signed_in, db, mona, paid):
++    api = signed_in(mona)
++    paid.status = Status.done
++    db.commit()
++    assert api.post(f"/api/lessons/{paid.id}/cancel").status_code == 409
++    paid.status = Status.confirmed
++    paid.starts_at = now()
++    db.commit()
++    assert api.post(f"/api/lessons/{paid.id}/cancel").status_code == 409
++
++
++def test_only_its_student_cancels_a_lesson(client, signed_in, db, paid):
++    assert client.post(f"/api/lessons/{paid.id}/cancel").status_code == 401
++    omar = User(name="omar", session_token="omar-session")
++    db.add(omar)
++    db.commit()
++    assert signed_in(omar).post(f"/api/lessons/{paid.id}/cancel").status_code == 404

@@ -24,12 +24,36 @@ class Rule:
     message: str
     hint: str
     skip: re.Pattern[str] | None = None
+    wraps: bool = False  # a call that a formatter broke after its "(" is read as one line
 
 
 SANITIZED = re.compile(r"sanitize|DOMPurify|escape|JSON\.stringify", re.I)
 LOGIN_KEY = r"[^,]*(?:token|jwt|secret|password|session)"
 SQL = r"(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|DROP|ALTER)\s"
+# A web address compared with a piece of text: "zoom.us" is also in "zoom.us.evil.example".
+ADDRESS = r"\b\w*(?:url|uri|link|href|host|hostname|netloc|domain|origin)"
+FILE_TYPES = (
+    r"(?:html?|js|mjs|css|json|xml|txt|pdf|png|jpe?g|gif|svg|webp|ico|csv|zip|mp4|webmanifest)"
+)
+SITE = rf"(?:[\w-]+\.)+(?!{FILE_TYPES}['\"`])[a-z]{{2,}}"
+OR_EMPTY = r"(?:\s*(?:or|\|\||\?\?)\s*(?:''|\"\")\s*\))?"  # (parts.hostname or "").endswith(...)
+PART_OF_ADDRESS = re.compile(
+    rf"\.starts_?with\(\s*\(?\s*['\"`]https?://{SITE}['\"`]|"
+    rf"{ADDRESS}{OR_EMPTY}(?:\??\.\w+\(\))*\??\."
+    rf"(?:ends_?with|includes)\(\s*\(?\s*['\"`]{SITE}['\"`]|"
+    rf"['\"]{SITE}['\"]\s+(?:not\s+)?in\s+(?:\w+\.)*{ADDRESS}\b(?!\s*\()",
+    re.I,
+)
 RULES = (
+    Rule(
+        (*JS, *PY),
+        PART_OF_ADDRESS,
+        WARNING,
+        "A web address is checked by a part of its text, so another site can pass.",
+        "Parse it and compare the whole host: the site itself, or a name that ends with a dot "
+        "and the site.",
+        wraps=True,
+    ),
     Rule(
         JS,
         re.compile(r"dangerouslySetInnerHTML|\bv-html=|\{@html\b|\.innerHTML\s*\+?=|insertAdjacentHTML\(|"
@@ -55,9 +79,11 @@ RULES = (
         "A login token is saved on the phone without encryption.",
         "Use expo-secure-store or react-native-keychain.",
     ),
-    Rule(
+    Rule(  # another object's `eval` is its own method: `redis.eval(script)`, `page.$eval(...)`
         JS,
-        re.compile(r"\beval\s*\(|\bnew Function\s*\(|\bset(?:Timeout|Interval)\s*\(\s*['\"`]"),
+        re.compile(r"(?:^|[^\w$.]|\.{3}|\b(?:window|globalThis|self|global|top|parent|contentWindow|"
+                   r"defaultView)\??\.)eval\s*\(|"
+                   r"\bnew Function\s*\(|\bset(?:Timeout|Interval)\s*\(\s*['\"`]"),
         CRITICAL,
         "Text is run as code.",
         "Write the code directly, or parse the data.",
@@ -198,6 +224,17 @@ SETTINGS_FOR_DEV = re.compile(
 )
 
 
+def _broken_call(added: dict[int, str], number: int) -> str:
+    """What follows a line that ends in "(", when the change added that too."""
+    rest = ""
+    text = added[number]
+    while text.rstrip().endswith("(") and number + 1 in added:
+        number += 1
+        text = added[number]
+        rest += text.strip()
+    return rest
+
+
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
     for change in ctx.changes:
@@ -205,6 +242,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
             continue
         if change.suffix in (".md", ".mdx", ".lock", ".svg", ".map"):
             continue
+        added = dict(change.added)
         for number, text in change.added:
             if text.strip().startswith(("//", "#", "*", "/*", "<!--")) or len(text) > 2000:
                 continue
@@ -223,7 +261,11 @@ def detect(ctx: DiffContext) -> list[Finding]:
             for rule in RULES:
                 if rule.suffixes and change.suffix not in rule.suffixes:
                     continue
-                if not rule.pattern.search(text) or (rule.skip and rule.skip.search(text)):
+                found = rule.pattern.search(text)
+                if not found and rule.wraps and (rest := _broken_call(added, number)):
+                    # What the rest says by itself is found on its own line.
+                    found = not rule.pattern.search(rest) and rule.pattern.search(text + rest)
+                if not found or (rule.skip and rule.skip.search(text)):
                     continue
                 if "debug setting" in rule.message and SETTINGS_FOR_DEV.search(change.path):
                     continue

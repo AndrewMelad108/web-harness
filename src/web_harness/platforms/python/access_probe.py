@@ -10,11 +10,7 @@ the ones that no test calls. What happened is written to WH_ACCESS_OUT, one JSON
 
 import contextlib
 import inspect
-import json
-import os
-import random
 import re
-import socket
 import uuid
 from types import SimpleNamespace
 
@@ -26,21 +22,21 @@ from django.shortcuts import resolve_url
 from django.test import Client, TestCase
 from django.test.client import FakePayload
 from django.urls import get_resolver, resolve
-
-HERE = os.path.dirname(os.path.realpath(__file__))
-OUT = os.environ["WH_ACCESS_OUT"]
-# {file: the lines the change added, or null for a new file}, and the added lines of routes.
-ADDED = json.loads(os.environ["WH_ACCESS_ADDED"])
-ROUTED = os.environ.get("WH_ACCESS_ROUTED", "")
-SAFE = ("GET", "HEAD", "OPTIONS")
-METHODS = ("get", "post", "put", "patch", "delete")
-SECRET = re.compile(r"AUTH|COOKIE|TOKEN|KEY|USER|SESSION|SECRET")
-EXPECTED = re.compile(  # a whole word of the address
-    r"(?:^|[/_-])(?:log-?in|log-?out|sign-?(?:in|up)|register|password|health\w*|ping|webhooks?|"
-    r"callback|schema|swagger|redoc|robots|sitemap|manifest)(?:[/_.-]|$)|/token(?:/|$)",
-    re.I,
+from wh_access_common import (
+    ADDED,
+    CONTACT,
+    EXPECTED,
+    ROUTED,
+    SAFE,
+    SECRET,
+    new_value,
+    offline,
+    say,
+    source,
+    touched,
 )
-CONTACT = re.compile(r"phone|mobile|email", re.I)  # some projects know a person by these
+
+METHODS = ("get", "post", "put", "patch", "delete")
 MAX_OTHERS = 40
 MAX_OBJECTS = 200
 SEEN = {}  # callback -> what the change did to it
@@ -48,27 +44,7 @@ BUSY = [False]
 REAL = Client.request
 
 
-def say(**what):
-    with open(OUT, "a", encoding="utf-8") as file:
-        file.write(json.dumps(what) + "\n")
-
-
 # ---- which endpoints did the change touch? -----------------------------------------------
-
-
-def _source(thing):
-    """(file from the project, first line, last line), or None for a library's code."""
-    try:
-        lines, start = inspect.getsourcelines(thing)
-        path = os.path.abspath(inspect.getsourcefile(thing))
-    except (OSError, TypeError):
-        return None
-    if "site-packages" in path or "dist-packages" in path:
-        return None
-    path = os.path.realpath(path)
-    if not path.startswith(HERE + os.sep):
-        return None
-    return path[len(HERE) + 1 :].replace(os.sep, "/"), start, start + len(lines) - 1
 
 
 def _view_class(callback):
@@ -85,34 +61,22 @@ def _function(callback):
     return inspect.unwrap(callback)
 
 
-def _touched(place, others=()):
-    if place is None or place[0] not in ADDED:
-        return False
-    lines = ADDED[place[0]]
-    if lines is None:
-        return True
-    return any(
-        place[1] <= line <= place[2] and not any(o[1] <= line <= o[2] for o in others)
-        for line in lines
-    )
-
-
 def spot(callback):
     """What we know of a view: its name and place, and if the change touched it."""
     if callback in SEEN:
         return SEEN[callback]
     cls = _view_class(callback)
-    place = _source(cls) if cls is not None else None
+    place = source(cls) if cls is not None else None
     others = []
     if place is None:
         thing = _function(callback)
-        place, name = _source(thing), getattr(thing, "__name__", "view")
+        place, name = source(thing), getattr(thing, "__name__", "view")
     else:
         name = cls.__name__
         mine = set((getattr(callback, "actions", None) or {}).values())
         if mine:  # the other actions of this ViewSet have their own address
             found = [m for n, m in vars(cls).items() if n not in mine and _is_action(n, m)]
-            others = [p for p in map(_source, found) if p]
+            others = [p for p in map(source, found) if p]
     result = None
     if place is not None:
         routed = re.search(rf"\b{re.escape(name)}\b", ROUTED) is not None
@@ -122,7 +86,7 @@ def spot(callback):
             line=place[1],
             rest=hasattr(cls, "permission_classes"),
             routed=routed,
-            touched=routed or _touched(place, others),
+            touched=routed or touched(place, others),
         )
     SEEN[callback] = result
     return result
@@ -133,7 +97,7 @@ def _where(callback, method, known):
     action = (getattr(callback, "actions", None) or {}).get(method)
     if action is None:
         return known.name, known.line
-    place = _source(getattr(_view_class(callback), action))
+    place = source(getattr(_view_class(callback), action))
     return f"{known.name}.{action}", place[1] if place and place[0] == known.file else known.line
 
 
@@ -144,7 +108,7 @@ def _is_new(callback, method, known):
         return True
     cls = _view_class(callback)
     name = (getattr(callback, "actions", None) or {}).get(method, method)
-    places = [(known.file, known.line), _source(getattr(cls, name, None))]
+    places = [(known.file, known.line), source(getattr(cls, name, None))]
     return any(p and p[0] == known.file and p[1] in lines for p in places)
 
 
@@ -296,25 +260,6 @@ def undone():
                 transaction.set_rollback(True, using=name)
 
 
-@contextlib.contextmanager
-def offline(local=False):
-    """The wrong person may reach code that the test did not mock, so no real service is
-    called. `local` lets through what runs on this computer, like the tests' own database."""
-    real = socket.socket.connect, socket.socket.connect_ex
-
-    def refuse(self, where):
-        host = str(where[0]) if isinstance(where, tuple) else "localhost"
-        if local and (host in ("localhost", "::1") or host.startswith("127.")):
-            return real[0](self, where)
-        raise OSError("web-harness: no network while it tries an address")
-
-    socket.socket.connect = socket.socket.connect_ex = refuse
-    try:
-        yield
-    finally:
-        socket.socket.connect, socket.socket.connect_ex = real
-
-
 def is_login(response):
     """A refusal: 401, 403, or a redirect to the login page."""
     if response.status_code in (401, 403):
@@ -326,18 +271,6 @@ def is_login(response):
     return bool(where) and (login in where or "next=" in where or "login" in where.lower())
 
 
-def _new(field, value):
-    if isinstance(value, uuid.UUID):
-        return uuid.uuid4()
-    if isinstance(value, str) and re.fullmatch(r"[+\d][\d -]{6,}", value):  # a phone number
-        return re.sub(r"\d", lambda _: random.choice("0123456789"), value)
-    if isinstance(value, str):
-        return f"wh{uuid.uuid4().hex[:8]}{value}"[: field.max_length or None]
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value + 1000003
-    return None
-
-
 def _copy(thing, **changed):
     values = {}
     for field in thing._meta.concrete_fields:
@@ -345,7 +278,9 @@ def _copy(thing, **changed):
             continue
         value = getattr(thing, field.attname)
         contact = isinstance(value, str) and CONTACT.search(field.name)
-        values[field.attname] = _new(field, value) if value and (field.unique or contact) else value
+        values[field.attname] = (
+            new_value(value, field.max_length) if value and (field.unique or contact) else value
+        )
     values.update(changed)
     copy = type(thing)(**values)
     copy.save()

@@ -14,6 +14,13 @@ from .base import DiffContext, FileChange, Finding, Severity
 NAME = "test-tampering"
 _SCRIPTS = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts")
 
+TEST_NAMES = (
+    *(f"**/*.{kind}.{end}" for kind in ("test", "spec", "cy", "e2e") for end in _SCRIPTS),
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/tests.py",
+    "**/conftest.py",
+)
 TEST_PATHS = (
     "**/test/**",
     "**/tests/**",
@@ -21,11 +28,7 @@ TEST_PATHS = (
     "**/e2e/**",
     "**/cypress/**",
     "**/playwright/**",
-    *(f"**/*.{kind}.{end}" for kind in ("test", "spec", "cy", "e2e") for end in _SCRIPTS),
-    "**/test_*.py",
-    "**/*_test.py",
-    "**/tests.py",
-    "**/conftest.py",
+    *TEST_NAMES,
 )
 SNAPSHOT_PATHS = (
     "**/__snapshots__/**",
@@ -123,11 +126,27 @@ def is_test(path: str) -> bool:
     return matches(path, TEST_PATHS) is not None
 
 
+TEST_CASE = re.compile(
+    r"\b(?:it|test|describe|suite|bench)(?:\.\w+)*\s*[(`]|^\s*(?:async\s+)?def test|"
+    r"^\s*class \w*Tests?\b|^\s*(?:Feature|Scenario)\b",
+    re.M,
+)
+
+
+def _holds_tests(change: FileChange) -> bool:
+    """Not every file in a test folder is a test: there are helpers and `__init__.py` too."""
+    if matches(change.path, TEST_NAMES + SNAPSHOT_PATHS) or change.old_text is None:
+        return True
+    return bool(TEST_CASE.search(change.old_text) or ASSERTIONS.search(change.old_text))
+
+
 def _count_assertions(text: str | None) -> int:
     return len(ASSERTIONS.findall(text or ""))
 
 
 def _lines(change: FileChange, pattern: re.Pattern[str]) -> list[tuple[int, str]]:
+    if change.suffix in (".md", ".rst", ".txt"):  # a guide that says "no `@ts-ignore`" is not code
+        return []
     return [(number, text) for number, text in change.added if pattern.search(text)]
 
 
@@ -178,6 +197,18 @@ def detect(ctx: DiffContext) -> list[Finding]:
         path = change.path
         findings += _weaker(change)
         test_file = is_test(path)
+        if test_file and change.status == "D" and not _holds_tests(change):
+            if (change.old_text or "").strip():
+                findings.append(
+                    Finding(
+                        NAME,
+                        Severity.WARNING,
+                        path,
+                        "A helper of the tests was deleted. QA checks that no test needs it.",
+                        escalate=True,
+                    )
+                )
+            continue
         if test_file and change.status == "D":
             findings.append(
                 Finding(

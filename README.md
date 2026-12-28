@@ -16,8 +16,8 @@
 > **Status: 0.1, first version.** It is a web version of
 > [mobile-harness](https://github.com/Hamoda96/mobile-harness) by Mahmoud Hamoda: the same
 > lead, team, task flow and guard, with the platform checks, the detectors and the app
-> testing rebuilt for the web. The checks were measured with [gate evals](#evals); the
-> agent evals, which spend tokens, have not been run.
+> testing rebuilt for the web. The checks were measured with [gate evals](#evals); in
+> the first agent evals the team was not better than one agent on two small tasks.
 
 ---
 
@@ -67,7 +67,7 @@ See the [virtual office guide](docs/ui.md) for setup, desktop builds and voice i
 | 🤳 **Agent browser tests, with proof** | Ask and an agent tries the change in that browser through Playwright MCP, on a desktop or a phone-sized screen, and brings back screenshots. The harness checks every file itself, reads the page's errors, and only then counts it as tested. It logs in with your test accounts, and the harness types the password, so no agent sees it. |
 | 🎭 **Your Playwright or Cypress suite, first** | The harness runs the project's own browser tests before an agent tries the change. The tester proposes a new Playwright test for each thing it checked, and you choose which ones join the suite. |
 | 🚫 **Tamper-proof tests** | Editing an existing test, adding `.skip` or `.only`, suppressing lint or type errors, or re-recording a snapshot is flagged, and needs a reason or your approval. |
-| 🚪 **Who gets in?** | Every new or changed Django endpoint is called without a login and as another user, with your own tests' data. One that lets them in goes back to the Implementer, then to QA and the report. No tokens. |
+| 🚪 **Who gets in?** | Every new or changed Django or FastAPI endpoint is called without a login and as another user, with your own tests' data. One that lets them in goes back to the Implementer, then to QA and the report. No tokens. |
 | 🧬 **Tests that notice mistakes** | The harness breaks the changed lines on purpose, in a copy, and runs the tests. A mistake that no test notices goes back to the Implementer, then to QA and the report. No tokens. |
 | 🕸️ **Web-aware detectors** | Missing or risky database migrations, secrets in public variables, server code in client components, server actions with no login check, raw HTML, SQL built from text, CORS and cookie mistakes, new environment variables, duplicate libraries, keyboard and screen-reader problems, hardcoded strings and RTL issues. |
 | 📓 **Learns from its problems** | Every task leaves a scenario (what you asked, who did what with which model, checks, reviews, outcome) and its problems in a log. A problem that comes back in two tasks becomes one suggested project rule, saved only with your OK and reviewed every 90 days. |
@@ -227,7 +227,7 @@ enabled = true             # the code map: Graphify, on this computer, code only
 - [Concepts](docs/concepts.md): the lead, the team, tasks, snapshots, gates, QA and the review pack.
 - [JavaScript and TypeScript](docs/platforms/javascript.md) and [Python](docs/platforms/python.md): what is detected, each check, and what a change reaches.
 - [Browser testing](docs/browser-testing.md): the smoke launch, `preview`, an agent's browser test, your Playwright or Cypress suite, test accounts, and what the tester may never do.
-- [Access check](docs/access-check.md): new Django endpoints, called as the wrong person.
+- [Access check](docs/access-check.md): new Django and FastAPI endpoints, called as the wrong person.
 - [Test strength](docs/test-strength.md): deliberate mistakes in the change, and what happens when no test notices.
 - [Safety](docs/safety.md): the guard, approvals, secrets, tests that cannot be gamed, and the known gaps.
 - [Configuration](docs/configuration.md): every setting, globally and per project.
@@ -245,15 +245,19 @@ enabled = true             # the code map: Graphify, on this computer, code only
 
 ## Evals
 
-Golden tasks on three small fixture apps (React with TypeScript, and two in Django) measure the
-harness. `web-harness eval gates` tries the zero-token checks against known bad changes,
-with no agents and no tokens. On 2026-12-25 the checks caught **18 of 18** known bad
+Golden tasks on five small fixture apps (React with TypeScript, two in Django, two in FastAPI)
+measure the harness. `web-harness eval gates` tries the zero-token checks against known bad changes,
+with no agents and no tokens. On 2026-12-28 the checks caught **28 of 28** known bad
 changes (type errors, failing tests, new lint warnings, unformatted files, a missing
 Django migration, unescaped HTML, a page that stays blank, missing Arabic translations, a
 removed test assertion, a missing test, a page without a login) and passed
-**5 of 5** good ones. `web-harness eval run` compares the real team with one agent alone;
-those runs spend tokens and have not been done yet. `web-harness metrics` shows what each
-of your own tasks cost. See [Evals](docs/evals.md).
+**9 of 9** good ones.
+
+`web-harness eval run` compares the real team with one agent alone, and spends tokens. In the
+first 12 runs, on two small tasks, one agent passed 6 of 6 and the team 5 of 6, for 3 to 4
+times the tokens. So for a small, clear task use one agent and `web-harness check`, which
+needs no tokens. `web-harness metrics` shows what each of your own tasks cost. See
+[Evals](docs/evals.md) for the numbers and their limits.
 
 ## Contributing
 
