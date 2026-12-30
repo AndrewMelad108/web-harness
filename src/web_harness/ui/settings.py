@@ -49,6 +49,7 @@ def setup(root: Path, data: dict):
     cfg = config.load_project(paths)
     cfg["privacy"] = {"allowed_providers": allowed}
     cfg["lead"] = {"provider": data["lead"]}
+    cfg["team"] = {"enabled": True}  # who sets a project up in the office wants the Lead
     cfg["project"].update(platforms=opts["platforms"], backend_env=backend)
     if len(locales := project_locales(root)) > 1:
         cfg["locales"]["supported"] = locales

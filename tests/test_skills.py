@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from web_harness import proc, skills
+from web_harness import config, proc, skills
 from web_harness.cli import main
 from web_harness.guard.policy import Policy, Verdict
 from web_harness.skills import catalog, install, lock, scan
@@ -269,6 +269,15 @@ class CatalogTests(TempHomeTestCase):
         )
         self.assertEqual([s.name for s in catalog.recommended(["python"], set())], ["caveman"])
         self.assertNotIn("frontend-design", names, "a matter of taste is optional")
+
+    def test_no_skill_for_the_lead_without_the_team(self) -> None:
+        self.assertEqual(
+            [s.name for s in skills.plan(self.tmp, ["python"]).recommended], ["caveman"]
+        )
+        config.save_global({**config.load_global(), "team": {"enabled": False}})
+        found = skills.plan(self.tmp, ["python"])
+        self.assertEqual(found.recommended, [])
+        self.assertIn("caveman", [s.name for s in found.optional])
 
 
 class InstallTests(TempHomeTestCase):

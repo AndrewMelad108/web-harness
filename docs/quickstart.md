@@ -24,6 +24,10 @@ claude
 > Add an empty state to the orders page.
 ```
 
+The first question of both setups is how you want to work. Pick **the whole team** in the
+global one: its default on a new computer is the guard and the checks only. Each project then
+starts from that answer and can choose again.
+
 Setup asks every question once, with a default you can take by pressing Enter. You can
 change any answer later with `web-harness config` or by asking the Lead.
 
@@ -43,6 +47,9 @@ your database. When something is missing, the check says so and `doctor` shows h
 
 ## What project setup asks
 
+- whether the whole team works here, or only the guard and the checks. Without the team, setup
+  skips the questions about the backend, the code map, test accounts, tickets and the Lead's
+  instructions;
 - which platforms it found (Next.js, React, Vue, Svelte, Angular, a Node.js server, a
   Python server, or plain HTML), and whether that is right;
 - which architecture new code follows, or it says the one it found when the code is clean;

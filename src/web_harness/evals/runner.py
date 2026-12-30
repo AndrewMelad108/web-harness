@@ -124,7 +124,7 @@ def set_up(task: GoldenTask, app: Path, how: str, log: list[str]) -> None:
     from ..setup import wizard
 
     quiet_prompts = Prompter(ask=lambda question: (log.append(question), "")[1], say=log.append)
-    wizard.setup_project(quiet_prompts, app)
+    wizard.setup_project(quiet_prompts, app, team=True)
 
 
 def drive(h: flow.Harness, task: GoldenTask, deadline: float, log: list[str]) -> str:

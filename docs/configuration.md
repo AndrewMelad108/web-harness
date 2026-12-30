@@ -16,12 +16,18 @@ web-harness config set budget.M 600000 --scope project
 web-harness config set git.allow_commit true  # global by default
 ```
 
+`team.enabled` works for one project or for all of them. When you change it inside a project,
+the Lead's instructions there are added or taken out right away.
+
 Invalid values are refused with the reason. When an agent asks to change a setting, the
 guard asks you first.
 
 ## Global settings
 
 ```toml
+[team]
+enabled = true          # false: the guard and the checks only, and no Lead's instructions
+
 [lead]
 provider = "claude"     # who you talk to: claude | codex | agy
 name = "Lead"           # how it introduces itself

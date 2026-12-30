@@ -28,8 +28,12 @@ pipx install ./web-harness
 web-harness setup global
 ```
 
-Press Enter at each question to take its default. The last question installs the guard in
-Claude Code (`~/.claude/settings.json`, with a backup). Say yes to that one.
+Press Enter at each question to take its default. The first question is how you want to
+work, and its default is "Guard and checks". The last question installs the guard in Claude
+Code (`~/.claude/settings.json`, with a backup). Say yes to that one.
+
+If you set up your computer before this question existed, the default is the whole team:
+pick "Guard and checks" yourself.
 
 With Codex, open `codex` once afterwards, run `/hooks` and trust the web-harness hook.
 
@@ -40,20 +44,12 @@ cd path/to/your/app
 web-harness setup project
 ```
 
-The guard acts only in projects you set up, so do not skip this step. Take the defaults,
-except for two questions:
+The guard acts only in projects you set up, so do not skip this step. Press Enter at each
+question here too. "How do you want to work in this project?" starts from the answer you gave
+for the computer. With "Guard and checks", setup does not ask about the team, and it adds
+nothing to your `AGENTS.md` or `CLAUDE.md`.
 
-| Question | Answer | Why |
-|---|---|---|
-| Install Graphify and turn it on? | `n` | The code map is for the team. |
-| Add the Lead's instructions to AGENTS.md and CLAUDE.md? | `n` | They tell Claude to give every change to the team. |
-
-If you already said yes to the second one, `web-harness rules remove` takes the instructions
-out again.
-
-`web-harness doctor` then shows whether everything is wired. It marks "Lead instructions"
-with ✗, and here that is expected. Do not run the fix it offers (`web-harness rules sync`):
-it adds the instructions.
+`web-harness doctor` then shows whether everything is wired.
 
 ## 4. Work as usual, then check
 
@@ -117,11 +113,15 @@ For a large or risky change, a plan you approve and a review by another vendor c
 the tokens. Turn the team on with:
 
 ```bash
-web-harness rules sync
+web-harness config set team.enabled true --scope project
 ```
 
-Claude Code is now the Lead in this project. Go on with the
-[quickstart](quickstart.md#your-first-tasks). `web-harness rules remove` turns it off again.
+This adds the Lead's instructions to `AGENTS.md` and `CLAUDE.md`, and Claude Code is now the
+Lead in this project. Go on with the [quickstart](quickstart.md#your-first-tasks). The same
+command with `false` turns the team off and takes the instructions out.
+
+To choose the models and the vendors of each role, run `web-harness setup global` again and
+pick the whole team.
 
 ## Taking it out
 

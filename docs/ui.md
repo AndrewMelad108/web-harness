@@ -34,8 +34,8 @@ and enabled services can send project context to their respective providers.
 1. The current Git repository is added automatically. Use **Add project** for
    another root. Setup detects platforms and lets you choose a non-production
    backend, allowed providers, architecture, GitHub identity and connections.
-   Finishing setup scans the project and syncs Lead instructions. Forgetting a
-   project removes only its registry entry.
+   Finishing setup scans the project, turns the team on for it and syncs Lead
+   instructions. Forgetting a project removes only its registry entry.
 2. **Connections** switches profiles, the Lead, Git author and paired GitHub
    MCP, or individual MCP services. Follow the sign-in instructions for each CLI.
    Add public HTTPS endpoints in the office. For secrets, private URLs, imports or

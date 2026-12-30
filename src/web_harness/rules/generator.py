@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .. import architecture, codemap, coexist, mcp, skills, tickets
+from .. import architecture, codemap, coexist, config, mcp, skills, tickets
 from ..core import snapshot
 from ..paths import ProjectPaths
 
@@ -101,9 +101,12 @@ def _created_record(paths: ProjectPaths) -> Path:
 
 
 def sync_project(root: Path, cfg: dict[str, Any]) -> list[str]:
-    """Write the Lead's instructions for every CLI. Returns what changed, in plain words."""
+    """Write the Lead's instructions for every CLI, or take them out when the project works
+    without the team. Returns what changed, in plain words."""
     paths = ProjectPaths(root).ensure()
     snapshot.ensure_excluded(root)
+    if not config.team_on(cfg):
+        return [f"{name}: the Lead's instructions are taken out" for name in remove_project(root)]
     lead = cfg.get("lead", {})
     body = render(
         "lead",

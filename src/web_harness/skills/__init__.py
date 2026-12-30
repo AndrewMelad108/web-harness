@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .catalog import BY_NAME, SKILLS, Skill, facts, for_platforms, for_role, recommended
+from .. import config
+from ..paths import ProjectPaths
+from .catalog import BY_NAME, LEAD, SKILLS, Skill, facts, for_platforms, for_role, recommended
 from .lock import CLAUDE_DIR, SKILLS_DIR, Installed, installed
 from .scan import review
 
@@ -64,6 +66,9 @@ class Plan:
 
 def plan(root: Path, platforms: list[str]) -> Plan:
     fits = recommended(platforms, facts(root, platforms))
+    cfg = config.effective(config.load_global(), config.load_project(ProjectPaths(root)))
+    if not config.team_on(cfg):  # nobody would use a skill for the Lead's own replies
+        fits = [s for s in fits if s.roles != LEAD]
     names = {s.name for s in fits}
     return Plan(
         platforms,

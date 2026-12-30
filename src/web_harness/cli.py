@@ -1899,7 +1899,10 @@ def cmd_rules(args: argparse.Namespace) -> int:
     if args.rules_action == "sync":
         if root is not None and ProjectPaths(root).config.exists():
             cfg = config.effective(global_cfg, config.load_project(ProjectPaths(root)))
-            for change in generator.sync_project(root, cfg):
+            changes = generator.sync_project(root, cfg)
+            if not changes and not config.team_on(cfg):
+                print("The team is off here (team.enabled), so there are no Lead's instructions.")
+            for change in changes:
                 print(change)
         if args.hooks:
             for name in global_cfg.get("privacy", {}).get("allowed_providers", []):
@@ -1981,6 +1984,12 @@ def cmd_config(args: argparse.Namespace) -> int:
             return EXIT_FAIL
         config.save_global(global_cfg)
     print(f"{args.key} = {json.dumps(value, ensure_ascii=False)}")
+    if args.key == "team.enabled" and root is not None and paths and paths.config.exists():
+        from .rules import generator
+
+        cfg = config.effective(config.load_global(), config.load_project(paths))
+        for change in generator.sync_project(root, cfg):
+            print(change)
     return EXIT_OK
 
 

@@ -78,8 +78,9 @@ For the team, open your Lead in its CLI (for example `claude`) or in the office
 > Add an empty state to the orders screen.
 ```
 
-Setup adds the Lead's instructions to your project if you agree. Say no when you only want
-the guard and the checks.
+Setup asks first which of the two you want: the guard and the checks, or the whole team. Each
+project can choose for itself, and you can
+[change it later](docs/five-minutes.md#when-you-want-the-team) with one command.
 
 ## What it catches
 

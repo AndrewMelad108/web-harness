@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import proc, tickets
+from .. import config, proc, tickets
 from ..core import flow, snapshot
 from ..core.ledger import Run
 from ..core.locks import file_lock
@@ -70,6 +70,11 @@ class Chat:
         return json.loads(self.file.read_text("utf-8"))
 
     def start(self, h: flow.Harness, text: str):
+        if not config.team_on(h.cfg):
+            raise ValueError(
+                "The team is off in this project. Turn it on in your terminal: "
+                "web-harness config set team.enabled true --scope project"
+            )
         name = h.cfg["lead"]["provider"]
         if name not in h.cfg["privacy"]["allowed_providers"]:
             raise ValueError("Choose a Lead allowed by this project's privacy settings.")

@@ -8,7 +8,7 @@ from typing import Any
 from ..paths import ProjectPaths, global_config_path
 from . import toml_io
 from .migrate import migrate
-from .schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge, validate, warnings
+from .schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge, team_on, validate, warnings
 
 __all__ = [
     "load",
@@ -17,6 +17,7 @@ __all__ = [
     "effective",
     "save_global",
     "save_project",
+    "team_on",
     "validate",
     "warnings",
 ]

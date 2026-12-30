@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Setup asks first how you want to work: the guard and the checks only (the default on a new
+  computer), or the whole team. Without the team it asks fewer questions, adds nothing to
+  `AGENTS.md` or `CLAUDE.md`, and no later command brings the Lead's instructions back. Setting:
+  `team.enabled`; computers and projects that are already set up keep the team. See
+  [Start in five minutes](docs/five-minutes.md).
 - The guard reads what a command starts: shell scripts, makefile recipes, package.json scripts and
   the commands inside Python, Node, Perl, Ruby or PHP code. `git push --force` is refused there
   too. See [Safety](docs/safety.md#scripts-count-as-the-commands-in-them).

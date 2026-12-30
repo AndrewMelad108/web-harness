@@ -56,6 +56,10 @@ ROLE_HELP = {
 }
 
 
+CHECKS_ONLY = "Guard and checks: your agent works as usual, for no extra tokens"
+WHOLE_TEAM = (
+    "The whole team: a Lead, a plan you approve, and a review, for about 3 to 4 times the tokens"
+)
 CLI_DEFAULT = "the CLI's default model"
 OWN_IDENTITY = "None: the computer's own git name and email"
 OTHER_LOGIN = "Another GitHub user"
@@ -63,6 +67,11 @@ NO_TICKETS = "No tickets for this project"
 PASTE = "None: I paste tickets to the Lead"
 NO_KEY = "No key (HTTPS, or your default SSH key)"
 CLI_PROFILE_DEFAULT = "CLI default (no profile)"
+
+
+def _with_team(p: Prompter, question: str, now: bool) -> bool:
+    default = WHOLE_TEAM if now else CHECKS_ONLY
+    return p.choose(question, [CHECKS_ONLY, WHOLE_TEAM], default) == WHOLE_TEAM
 
 
 def _pick_models(p: Prompter, cfg: dict[str, Any], provider: str, offered: list[str]) -> None:
@@ -310,23 +319,10 @@ def _connections(p: Prompter, cfg: dict[str, Any]) -> None:
     p.say("Each project picks the ones its agents use (web-harness mcp add <name>).")
 
 
-def setup_global(p: Prompter) -> dict[str, Any]:
-    cfg = config.load_global() if global_config_path().exists() else deep_merge(DEFAULT_GLOBAL, {})
-    p.say("web-harness global setup. This runs once per machine.\n")
-
-    installed = [name for name, provider in REGISTRY.items() if provider.executable()]
-    p.say("Agent CLIs found: " + (", ".join(installed) or "none"))
-    if not installed:
-        p.say("Install at least one of: Claude Code (claude), Codex (codex), Antigravity (agy).")
-    allowed = p.order("Which agent CLIs may web-harness use?", PROVIDERS, installed or PROVIDERS)
-    cfg["privacy"]["allowed_providers"] = allowed
-
+def _team(p: Prompter, cfg: dict[str, Any], allowed: list[str]) -> None:
+    """The Lead, the three roles, their models, and what they may do."""
     lead = cfg["lead"]
-    lead["provider"] = p.choose(
-        "Which CLI do you talk to (the Lead)?",
-        allowed,
-        lead["provider"] if lead["provider"] in allowed else allowed[0],
-    )
+    lead["provider"] = p.choose("Which CLI do you talk to (the Lead)?", allowed, lead["provider"])
     lead["name"] = p.text("What should the Lead be called?", lead.get("name", "Lead"))
     lead["language"] = p.text(
         "Which language should the Lead reply in? (for example: English, or Egyptian Arabic "
@@ -335,8 +331,10 @@ def setup_global(p: Prompter) -> dict[str, Any]:
     )
 
     for role, label in ROLE_HELP.items():
-        default = [n for n in cfg["roles"][role]["providers"] if n in allowed] or allowed
-        cfg["roles"][role]["providers"] = p.order(f"{label}: providers in order", allowed, default)
+        role_cfg = cfg["roles"][role]
+        role_cfg["providers"] = p.order(
+            f"{label}: providers in order", allowed, role_cfg["providers"]
+        )
 
     _models(p, cfg, allowed)
 
@@ -354,6 +352,34 @@ def setup_global(p: Prompter) -> dict[str, Any]:
     cfg["git"]["allow_push"] = p.confirm(
         "May the harness push after you approve it in your terminal?", cfg["git"]["allow_push"]
     )
+
+
+def setup_global(p: Prompter) -> dict[str, Any]:
+    before = global_config_path().exists()
+    cfg = config.load_global() if before else deep_merge(DEFAULT_GLOBAL, {})
+    p.say("web-harness global setup. This runs once per machine.\n")
+
+    team = _with_team(
+        p, "How do you want to work? Each project can choose again.", before and config.team_on(cfg)
+    )
+    cfg["team"] = {"enabled": team}
+    installed = [name for name, provider in REGISTRY.items() if provider.executable()]
+    p.say("Agent CLIs found: " + (", ".join(installed) or "none"))
+    if not installed:
+        p.say("Install at least one of: Claude Code (claude), Codex (codex), Antigravity (agy).")
+    allowed = p.order("Which agent CLIs may web-harness use?", PROVIDERS, installed or PROVIDERS)
+    cfg["privacy"]["allowed_providers"] = allowed
+
+    # Also without the team: a project may turn it on later.
+    lead = cfg["lead"]
+    lead["provider"] = lead["provider"] if lead["provider"] in allowed else allowed[0]
+    for role in ROLE_HELP:
+        chain = [name for name in cfg["roles"][role]["providers"] if name in allowed]
+        cfg["roles"][role]["providers"] = chain or list(allowed)
+    if team:
+        _team(p, cfg, allowed)
+    elif not before:  # later runs keep the models you picked
+        provider_models.apply_recommended(cfg, allowed)
     _accounts(p, cfg)
     _provider_profiles(p, cfg, allowed)
     _connections(p, cfg)
@@ -900,11 +926,18 @@ def _tickets(p: Prompter, root: Path, cfg: dict[str, Any], global_cfg: dict[str,
         )
 
 
-def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
+def setup_project(p: Prompter, root: Path, team: bool | None = None) -> dict[str, Any]:
+    """`team`: the answer to the first question, when it is known."""
     paths = ProjectPaths(root)
     existing = config.load_project(paths) if paths.config.exists() else {}
     cfg = deep_merge(DEFAULT_PROJECT, existing)
+    global_cfg = config.load_global()
     p.say(f"web-harness project setup for {root}\n")
+
+    if team is None:
+        now = config.team_on(config.effective(global_cfg, existing))
+        team = _with_team(p, "How do you want to work in this project?", now)
+    cfg["team"] = {"enabled": team}
 
     detection = detect(root)
     for platform, evidence in detection.evidence.items():
@@ -920,10 +953,11 @@ def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
     cfg["project"]["platforms"] = platforms
     _architecture(p, root, cfg, platforms)
 
-    cfg["project"]["backend_env"] = p.text(
-        "Which backend should agents use when they run the app? (never production)",
-        cfg["project"].get("backend_env", "staging"),
-    )
+    if team:
+        cfg["project"]["backend_env"] = p.text(
+            "Which backend should agents use when they run the app? (never production)",
+            cfg["project"].get("backend_env", "staging"),
+        )
     done = list(DEFAULT_DONE)
     linters = _javascript(p, root) + _python(p, root, cfg)
     if linters and not p.confirm(f"Run {' and '.join(linters)} in the checks?", True):
@@ -932,7 +966,6 @@ def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
     _translations(p, root, cfg)
     _browser(p, root, cfg)
 
-    global_cfg = config.load_global()
     allowed = global_cfg.get("privacy", {}).get("allowed_providers", list(PROVIDERS))
     if p.confirm(f"May all of these see this project's code: {', '.join(allowed)}?", True):
         cfg.setdefault("privacy", {})["allowed_providers"] = allowed
@@ -959,16 +992,21 @@ def setup_project(p: Prompter, root: Path) -> dict[str, Any]:
     p.say("Scanning the project...")
     scan(root, cfg)
     p.say(f"Wrote {paths.understanding}")
-    _code_map(p, root, cfg)
+    if team:
+        _code_map(p, root, cfg)
     _skills(p, root, cfg)
     _mcp(p, root, cfg)
-    _test_accounts(p, root)
+    if team:
+        _test_accounts(p, root)
     _code_intelligence(p, root, cfg)
-    _tickets(p, root, cfg, global_cfg)
+    if team:
+        _tickets(p, root, cfg, global_cfg)
     config.save_project(cfg, paths)
-    if p.confirm("Add the Lead's instructions to AGENTS.md and CLAUDE.md?", True):
+    if not team or p.confirm("Add the Lead's instructions to AGENTS.md and CLAUDE.md?", True):
         merged = config.effective(global_cfg, cfg)
         for change in generator.sync_project(root, merged):
             p.say(f"  {change}")
     p.say("Done. Run `web-harness doctor` to check everything.")
+    if not team:
+        p.say("Work with your agent as usual, and run `web-harness check` before you commit.")
     return cfg

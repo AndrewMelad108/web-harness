@@ -143,6 +143,42 @@ class CliTests(TempHomeTestCase):
         self.assertTrue(config.load_global()["git"]["allow_push"])
         self.assertIn("[git]", self.run_cli("config", "show", "--scope", "global")[1])
 
+    def test_the_team_goes_off_and_on_with_one_setting(self) -> None:
+        self.set_up_project()
+        agents = self.root / "AGENTS.md"
+        self.run_cli("rules", "sync")
+        self.assertTrue(agents.exists())
+        turn = ("config", "set", "team.enabled")
+        code, out, _ = self.run_cli(*turn, "false", "--scope", "project")
+        self.assertEqual(code, 0, out)
+        self.assertIn("taken out", out)
+        self.assertFalse(agents.exists())
+        self.assertIn("The team is off here", self.run_cli("rules", "sync")[1])
+        self.assertFalse(agents.exists())
+        self.run_cli(*turn, "true", "--scope", "project")
+        self.assertTrue(agents.exists())
+        code, out, _ = self.run_cli(*turn, "maybe", "--scope", "project")
+        self.assertEqual(code, 1)
+        self.assertIn("team.enabled must be true or false", out)
+
+    def test_doctor_without_the_team(self) -> None:
+        from web_harness import doctor
+        from web_harness.rules import generator
+
+        paths = self.set_up_project()
+
+        def lines() -> dict[str, bool | None]:
+            return {line.name: line.ok for line in doctor.project_checks(self.root)}
+
+        self.assertIs(lines()["Lead instructions"], False)
+        config.save_project({**config.load_project(paths), "team": {"enabled": False}}, paths)
+        found = lines()
+        self.assertIs(found["team"], True)
+        for name in ("Lead instructions", "code map"):
+            self.assertNotIn(name, found)
+        generator.sync_project(self.root, {})  # left over from before
+        self.assertIs(lines()["Lead instructions"], False)
+
     def test_rules_add(self) -> None:
         paths = self.set_up_project()
         code, out, _ = self.run_cli("rules", "add", "Use Zod for form checks.")

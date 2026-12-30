@@ -288,9 +288,16 @@ def project_checks(start: Path | None = None) -> list[Line]:
             "Run: web-harness rules sync",
         )
     )
+    cfg = config.effective(config.load_global(), config.load_project(paths))
+    team = config.team_on(cfg)
     has_block = generator.has_block(root)
-    lines.append(Line(has_block, "Lead instructions", "AGENTS.md", "Run: web-harness rules sync"))
-    on_stop = config.load_project(paths).get("checks", {}).get("on_stop") is True
+    if team or has_block:
+        detail = "AGENTS.md" if team else "still in AGENTS.md, but team.enabled is false"
+        fix = "Run: web-harness rules sync"
+        lines.append(Line(has_block == team, "Lead instructions", detail, fix))
+    else:
+        lines.append(Line(True, "team", "off (team.enabled): the guard and the checks only"))
+    on_stop = cfg.get("checks", {}).get("on_stop") is True
     if on_stop and not generator.hook_installed("claude", event="Stop"):
         lines.append(
             Line(
@@ -322,7 +329,6 @@ def project_checks(start: Path | None = None) -> list[Line]:
     )
     if detection.notes:
         lines.append(Line(None, "platforms", "; ".join(detection.notes)))
-    cfg = config.effective(config.load_global(), config.load_project(paths))
     lines += [_line(c) for c in (*js_doctor.run(root, cfg), *python_doctor.run(root, cfg))]
     problems = config.validate(cfg)
     lines.append(Line(not problems, "config", "valid" if not problems else "; ".join(problems)))
@@ -343,9 +349,10 @@ def project_checks(start: Path | None = None) -> list[Line]:
         lines += [
             Line(ok, "test accounts", detail, fix) for ok, detail, fix in testaccounts.status(root)
         ]
-        lines += [
-            Line(ok, "code map", detail, fix) for ok, detail, fix in codemap.status(root, cfg)
-        ]
+        if team:
+            lines += [
+                Line(ok, "code map", detail, fix) for ok, detail, fix in codemap.status(root, cfg)
+            ]
         lines += [
             Line(ok, "language server", detail, fix)
             for ok, detail, fix in lsp.status(root, platforms, providers)
@@ -359,7 +366,8 @@ def project_checks(start: Path | None = None) -> list[Line]:
     lines += [
         Line(ok, "tickets", detail, fix) for ok, detail, fix in tickets.doctor_lines(root, cfg)
     ]
-    lines += browser_test_checks(root, cfg)
+    if team or cfg.get("browser", {}).get("smoke_launch"):
+        lines += browser_test_checks(root, cfg)
     lines += coexistence_checks(root)
     return lines
 

@@ -151,6 +151,8 @@ DEFAULT_GENERATED = [
 
 DEFAULT_GLOBAL: dict[str, Any] = {
     "schema_version": SCHEMA_VERSION,
+    # false: the guard and the checks only. The Lead's instructions stay out of the project.
+    "team": {"enabled": True},
     "lead": {"provider": "claude", "name": "Lead", "language": "en"},
     "roles": {
         "planner": {"providers": ["claude", "codex", "agy"]},
@@ -286,6 +288,11 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return out
 
 
+def team_on(cfg: dict[str, Any]) -> bool:
+    """Whether a Lead and a team work here, or only the guard and the checks."""
+    return cfg.get("team", {}).get("enabled", True) is not False
+
+
 def is_local(url: str) -> bool:
     """A server on this computer: the only kind a browser test opens."""
     parts = urlsplit(url)
@@ -362,6 +369,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     for part in cfg.get("eval", {}).get("off") or []:
         if part not in ("planner", "qa", "checks", "skills", "code_map"):
             problems.append(f"eval.off has an unknown part: {part}")
+    if not isinstance(cfg.get("team", {}).get("enabled", True), bool):
+        problems.append("team.enabled must be true or false")
     if not isinstance(cfg.get("map", {}).get("enabled", False), bool):
         problems.append("map.enabled must be true or false")
     budget_cfg = cfg.get("budget", {})
@@ -396,6 +405,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
 def warnings(cfg: dict[str, Any]) -> list[str]:
     """Things that are allowed but deserve attention."""
     notes: list[str] = []
+    if not team_on(cfg):
+        return notes
     allowed = cfg.get("privacy", {}).get("allowed_providers", list(PROVIDERS))
     roles = cfg.get("roles", {})
     impl = [n for n in roles.get("implementer", {}).get("providers", []) if n in allowed]
