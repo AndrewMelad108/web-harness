@@ -40,7 +40,8 @@ and enabled services can send project context to their respective providers.
    MCP, or individual MCP services. Follow the sign-in instructions for each CLI.
    Add public HTTPS endpoints in the office. For secrets, private URLs, imports or
    local commands use `web-harness connect` in your own terminal. New profile
-   directories need hooks installed with `web-harness rules sync --hooks`.
+   directories need hooks installed with `web-harness rules sync --hooks`. More about
+   profiles: [Claude, Codex and Antigravity accounts](cli-accounts.md).
 3. Send the Lead a request. Enter sends and Shift+Enter inserts a newline. The
    language icon reverses the layout. Messages and plans detect text direction
    independently. Select a desk to filter activity and spend. Collapse the floor

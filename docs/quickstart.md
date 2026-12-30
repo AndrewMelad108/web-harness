@@ -1,9 +1,12 @@
 # Quickstart
 
-The same five steps for every web project.
+The whole team, in the same five steps for every web project. If you only want the guard and
+the checks around Claude Code, read [Start in five minutes](five-minutes.md) instead: it is
+what we suggest for everyday work and small tasks.
 
 ```bash
-# 1. Install (Python 3.11+, git), from the folder that holds web-harness:
+# 1. Install (Python 3.11+, git)
+git clone https://github.com/AndrewMelad108/web-harness.git
 pipx install ./web-harness
 
 # 2. Once per computer: your CLIs, the Lead, the team, models, GitHub accounts, the guard
@@ -48,7 +51,7 @@ your database. When something is missing, the check says so and `doctor` shows h
 - whether to open the app after the checks and look for errors (the smoke launch, off by
   default);
 - the backend agents may use (never production) and which vendors may see the code;
-- the GitHub account, the code map, the agent skills and MCP servers that fit, test
+- the GitHub account, the [Claude or Codex account](cli-accounts.md), the code map, the agent skills and MCP servers that fit, test
   accounts, where the tickets are, and the Lead's instructions in `AGENTS.md` and
   `CLAUDE.md`.
 

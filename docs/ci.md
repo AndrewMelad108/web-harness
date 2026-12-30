@@ -56,3 +56,7 @@ because the task has its own checks, and an error in the check never holds Claud
 It uses the `Stop` hook next to the guard's. If you installed the guard with an older
 version, install it again: `web-harness rules sync --hooks`. `web-harness doctor` says when it is
 missing. Codex and Antigravity do not have this yet.
+
+Inside a project, `rules sync` also writes the Lead's instructions to `AGENTS.md` and
+`CLAUDE.md`. If you use the checks [without the team](five-minutes.md), run it from your home
+folder: there it installs the hooks only.
