@@ -7,7 +7,7 @@ import os
 from contextlib import redirect_stdout
 from unittest import mock
 
-from web_harness import accounts, cli, config, mcp
+from web_harness import accounts, cli, config, mcp, tickets
 from web_harness.config.schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge
 from web_harness.core import flow
 from web_harness.core.tasks import Size, TaskType
@@ -198,6 +198,17 @@ class ConnectTests(TempHomeTestCase):
             self.assertNotIn("linear-acme", mcp.servers_in(self.root, cli_name))
         proj = config.load_project(self.paths)
         self.assertEqual(proj["tickets"]["server"], "")
+
+    def test_a_zoho_switch_updates_the_tickets_too(self) -> None:
+        raw = config.load_project(self.paths)
+        raw["tickets"] = {"tool": "zoho-sprints", "server": "", "key": "SB"}
+        config.save_project(raw, self.paths)
+        code, out = self._run_cli(["zoho", "on"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Updated tickets.server = zoho_sprints", out)
+        self.assertEqual(config.load_project(self.paths)["tickets"]["server"], "zoho_sprints")
+        for tool in connect.FAMILY_TRACKER_TOOL.values():
+            self.assertIn(tool, tickets.TOOLS)
 
     def test_single_variant_on_off_and_github_paired_switch(self) -> None:
         code, out = self._run_cli(["sentry", "on"])

@@ -41,6 +41,13 @@ def _compile(pattern: str) -> re.Pattern[str]:
     return re.compile(f"^{body}$", re.IGNORECASE)
 
 
+@lru_cache(maxsize=512)
+def _needs(pattern: str) -> str:
+    """The longest plain text in a pattern, in small letters: every match has it."""
+    text = pattern.strip().replace("\\", "/").lstrip("/").lower()
+    return max(re.split(r"\*\*/|\*|\?", text), key=len) if text.isascii() else ""
+
+
 def normalize(path: str) -> str:
     path = path.strip().strip("'\"").replace("\\", "/")
     while path.startswith("./"):
@@ -51,7 +58,10 @@ def normalize(path: str) -> str:
 def matches(path: str, patterns: Iterable[str]) -> str | None:
     """Return the first pattern that matches `path` (relative, forward slashes)."""
     path = normalize(path)
+    small = path.lower() if path.isascii() else None
     for pattern in patterns:
+        if small is not None and _needs(pattern) not in small:
+            continue  # most patterns: looking for a text is much quicker than compiling
         if _compile(pattern).match(path):
             return pattern
     return None

@@ -30,7 +30,7 @@ from web_harness.core.tasks import (
 )
 from web_harness.detectors.base import Finding, Severity
 from web_harness.paths import ProjectPaths
-from web_harness.platforms import strength
+from web_harness.platforms import red_first, strength
 from web_harness.platforms.browser import stage
 from web_harness.platforms.js import checks as js_checks
 from web_harness.platforms.mutants import Mutant
@@ -378,6 +378,26 @@ class MediumTaskTests(FlowTestCase):
         self.assertFalse(task.latest_receipt("qa")["same_vendor"])
         report = flow.review_report(self.harness()).message
         self.assertIn("AC1", report)
+
+    def test_the_review_pack_names_what_nobody_planned(self) -> None:
+        self.plan_and_approve()
+        self.team.implementer.append(
+            edit(
+                (THEME, "export const dark = true;\n"),
+                ("src/auth/login.ts", "export const a = 1;\n"),
+                ("src/theme.test.ts", "test('a', () => { expect(a()).toBe(1); });\n"),
+            )
+        )
+        self.team.qa.append(QA_PASS)
+        self.assertTrue(flow.run_pipeline(self.harness()).ok)
+        note = "Changed, but in no step of the plan: src/auth/login.ts\n"
+        text = flow.review_report(self.harness()).message
+        self.assertIn(note, text)
+        self.assertNotIn("In the plan, but not changed", text)
+        self.assertIn(note.strip(), self.team.prompts["qa"][-1])
+        stat = text.split("What changed")[1].split("Changed, but")[0]
+        places = [stat.index(name) for name in ("src/auth/login.ts", THEME)]
+        self.assertEqual(places, sorted(places), "the risky file comes first")
 
     def test_plan_gaps_are_sent_back_once(self) -> None:
         self.start(Size.M)
@@ -867,6 +887,32 @@ class ChecksInATaskTests(FlowTestCase):
         self.assertFalse(
             flow._may_ask(h, task, "strength_rounds"), "the last attempt is for a real failure"
         )
+
+    def test_a_bug_fix_whose_test_shows_nothing_goes_back_once(self) -> None:
+        shown = red_first.Proof("UNPROVEN", ["src/main.test.ts"])
+        self.smoke = [self.smoke[1]] * 4
+        self.start(kind=TaskType.BUGFIX)
+        self.team.implementer.append(edit((MAIN, "export const main = () => start();\n")))
+        self.team.implementer.append(edit((MAIN, "export const main = () => start(1);\n")))
+        with mock.patch.object(red_first, "measure", return_value=shown) as measure:
+            result = flow.run_pipeline(self.harness())
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.roles(), ["implementer", "implementer"], "asked only once")
+        self.assertEqual(measure.call_count, 2)
+        self.assertIn(
+            "[bug fix] its tests pass on the old code", self.team.prompts["implementer"][1]
+        )
+        pack = flow.review_report(self.harness()).message
+        self.assertIn("so they do not show the bug: src/main.test.ts", pack)
+
+    def test_a_small_fix_without_a_test_is_only_noted(self) -> None:
+        self.smoke = [self.smoke[1]] * 4
+        self.start(kind=TaskType.BUGFIX)
+        self.team.implementer.append(edit((MAIN, "export const main = () => start();\n")))
+        with mock.patch.object(red_first, "measure", return_value=red_first.Proof("NO_TEST")):
+            self.assertTrue(flow.run_pipeline(self.harness()).ok)
+        self.assertEqual(self.roles(), ["implementer"])
+        self.assertIn("no test was added", flow.review_report(self.harness()).message)
 
     def test_an_open_endpoint_goes_back_once_then_needs_qa(self) -> None:
         item = access.Endpoint("/a/", "GET", "shop/views.py", 4, "show")

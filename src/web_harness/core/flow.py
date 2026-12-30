@@ -27,7 +27,7 @@ from ..detectors import Finding, Severity, run_all
 from ..detectors.base import DiffContext, build_context
 from ..guard.globs import matches
 from ..paths import ProjectPaths, find_project_root
-from ..platforms import quiet, strength
+from ..platforms import quiet, red_first, strength
 from ..platforms.browser import app as browser_app
 from ..platforms.browser import e2e, stage
 from ..platforms.browser.cdp import CdpError
@@ -50,6 +50,7 @@ from ..sources import short_list
 from . import (
     board,
     browser_session,
+    change_map,
     evidence,
     lead_usage,
     lessons,
@@ -79,15 +80,6 @@ from .tasks import (
 
 MAX_DIFF_CHARS = 120_000
 COMPACT_DIFF_CHARS = 50_000
-LOCKFILE_GLOBS = (
-    "package-lock.json",
-    "Cargo.lock",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "bun.lock",
-    "uv.lock",
-    "poetry.lock",
-)
 EXTERNAL_HINTS = ("http://", "https://", "figma", "notion", "sentry", "linear", "jira", "zoho")
 THOROUGH_HINTS = (
     "migration",
@@ -559,7 +551,7 @@ def start_task(
     if dirty and task_type != TaskType.REVIEW and on_dirty != "continue":
         if on_dirty == "abort":
             return StepResult(False, "Stopped. Nothing was started.")
-        listed = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
+        listed = short_list(dirty, 5)
         return StepResult(
             False,
             f"You have uncommitted changes in {len(dirty)} file(s): {listed}.\n"
@@ -926,6 +918,16 @@ def check_step(h: Harness) -> StepResult:
             if entered.untested and _may_ask(h, task, "access_test_rounds"):
                 asked.append("access_test_rounds")
                 extra_problems += entered.missing_tests()
+    if healthy and task.type == TaskType.BUGFIX and h.cfg.get("checks", {}).get("proof", True):
+        minutes = float(h.cfg.get("checks", {}).get("mutation_minutes", 3))
+        proof = red_first.measure(h.root, ctx, h.cfg, minutes=minutes)
+        if proof is not None:
+            extras["proof"] = {"status": proof.status, "message": proof.message}
+            # A small fix may have no test; a test that shows nothing is worth a second look.
+            wanted = proof.status != "NO_TEST" or task.size != Size.S
+            if proof.problems() and wanted and _may_ask(h, task, "proof_rounds"):
+                asked.append("proof_rounds")
+                extra_problems += proof.problems()
     if healthy:
         measured = _test_strength(h, task, tree, ctx)
         if measured is not None:
@@ -990,18 +992,30 @@ def _diff_for_review(h: Harness, task: Task, tree: str) -> str:
         diff = stored
     else:
         base = task.base_tree or snapshot.EMPTY_TREE
+        changes = snapshot.changed_files(h.root, base, tree)
+        # The risky files first: a long diff is cut at its end.
+        order = change_map.reading_order(c.path for c in changes)
         if h.efficiency_mode(task) != "thorough":
-            skip = [*(h.cfg.get("paths", {}).get("generated") or []), *LOCKFILE_GLOBS]
-            changes = snapshot.changed_files(h.root, base, tree)
+            skip = [*(h.cfg.get("paths", {}).get("generated") or []), *change_map.LOCKS]
             keep = [f":(literal){c.path}" for c in changes if not matches(c.path, skip)]
-            diff = snapshot.diff(h.root, base, tree, *keep) if keep else ""
+            diff = snapshot.diff(h.root, base, tree, *keep, order=order) if keep else ""
         else:
-            diff = snapshot.diff(h.root, base, tree)
+            diff = snapshot.diff(h.root, base, tree, order=order)
     diff = redact(diff)
     cap = MAX_DIFF_CHARS if h.efficiency_mode(task) == "thorough" else COMPACT_DIFF_CHARS
     if len(diff) > cap:
         diff = diff[:cap] + "\n... (diff cut here: read the remaining files directly)"
     return diff
+
+
+def _plan_note(h: Harness, task: Task, plan: dict[str, Any] | None, tree: str) -> list[str]:
+    """What the change does beyond the plan you approved. A later request of yours goes beyond
+    it too, and an edit of your own is yours."""
+    if not plan or task.changes_asked:
+        return []
+    changes = snapshot.changed_files(h.root, task.base_tree or snapshot.EMPTY_TREE, tree)
+    yours = set(task.user_files) - set(task.agent_files)
+    return change_map.plan_note(plan, [c.path for c in changes if c.path not in yours])
 
 
 def _asked(task: Task, plan: dict[str, Any]) -> str:
@@ -1036,9 +1050,10 @@ def qa_step(h: Harness) -> StepResult:
     if checks and checks.get("problems"):
         checks_text += "\n" + "\n".join(f"- {p}" for p in checks["problems"][:20])
     if checks and checks["tree"] == tree:
-        for extra in ("smoke", "access", "strength"):
+        for extra in report.EXTRA_CHECKS:
             if checks.get(extra):
                 checks_text += f"\n{checks[extra]['message']}"
+        checks_text += "".join(f"\n{note}" for note in _plan_note(h, task, plan_data, tree))
         skipped = [name for name, status in checks.get("builds", {}).items() if status == "SKIPPED"]
         checks_text += "".join(f"\n{name} build checks did not run here." for name in skipped)
     author = task.agents.get("implementer", {}).get("provider")
@@ -2053,12 +2068,19 @@ def review_report(h: Harness) -> StepResult:
             title=task.title,
             request=task.request,
         )
+    base = task.base_tree or snapshot.EMPTY_TREE
+    plan_data = h.load_json(task, "plan.json")
+    order = change_map.reading_order(
+        (c.path for c in snapshot.changed_files(h.root, base, tree)),
+        [f.file for f in findings if f.severity != Severity.INFO],
+    )
     text = report.review_pack(
         task,
-        plan_data=h.load_json(task, "plan.json"),
+        plan_data=plan_data,
         qa_data=h.load_json(task, "qa.json"),
         findings=findings,
-        diff_stat=snapshot.diff_stat(h.root, task.base_tree or snapshot.EMPTY_TREE, tree),
+        diff_stat=snapshot.diff_stat(h.root, base, tree, order),
+        plan_note=_plan_note(h, task, plan_data, tree),
         usage=h.ledger.total(task.id),
         runs=h.ledger.runs(task.id),
         current_tree=tree,

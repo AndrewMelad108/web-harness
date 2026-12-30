@@ -28,11 +28,9 @@ from typing import Any
 
 from .. import config
 from ..config.schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge
-from ..core.approvals import Approvals
 from ..debuglog import DebugLog
 from ..paths import ProjectPaths, find_project_root
-from . import mcp_rules, scope, seen
-from .globs import secret_rule
+from . import scope, seen
 from .policy import ALLOW, SUBAGENT_ROLES, Decision, Policy, Verdict, _strongest
 
 PATH_KEYS = (
@@ -147,7 +145,11 @@ def extract_actions(event: dict[str, Any]) -> list[Action]:
 
     # A call_mcp_tool left without its server and tool names is still checked as MCP.
     is_mcp = tool.startswith(("mcp__", "mcp_")) or tool == "call_mcp_tool"
-    mcp_tool = mcp_rules.parse(tool) if is_mcp else None
+    mcp_tool = None
+    if is_mcp:
+        from . import mcp_rules  # here, as below: most tool calls never need it
+
+        mcp_tool = mcp_rules.parse(tool)
     if mcp_tool is not None:
         actions.append(Action("mcp", tool, tool_input))
 
@@ -192,15 +194,9 @@ def decide(policy: Policy, actions: list[Action], event: dict[str, Any]) -> Deci
             decisions.append(policy.check_mcp(action.target, action.arguments))
     # Whatever the tool, an argument that names a secret file is refused. File contents
     # being written are skipped: a .gitignore may mention .env.
+    commands = {action.target for action in actions if action.kind == "command"}
     for text in _argument_strings(tool_call(event)[1]):
-        for word in re.split(r"[\s\"'=,:;()\[\]{}<>|&]+", text):
-            if not 3 <= len(word) <= 300:
-                continue
-            relative = policy.relative(word)
-            if relative is not None and secret_rule(relative, policy.secrets):
-                reason = f"{relative} is a secret file. Agents never touch it."
-                decisions.append(Decision(Verdict.DENY, reason))
-                break
+        decisions.append(policy.check_text(text, command=text in commands))
     return _strongest(decisions) if decisions else ALLOW
 
 
@@ -262,8 +258,11 @@ def _last_look(
 ) -> str:
     if env.get("WEB_HARNESS_ROLE"):  # the harness checks the work of its own agents
         return ""
+    import gc
+
     from . import stop
 
+    gc.enable()  # the detectors read many files
     try:
         return stop.answer(event, root, paths, cfg)
     except Exception as exc:  # noqa: BLE001 - a check that breaks must not keep the agent busy
@@ -315,6 +314,8 @@ def run_hook(cli: str, stdin_text: str, env: dict[str, str] | None = None) -> tu
     log = DebugLog(paths.debug, enabled=bool(cfg.get("debug", {}).get("enabled", True)))
 
     if decision.verdict == Verdict.ASK and decision.approval_kind and decision.approval_action:
+        from ..core.approvals import Approvals
+
         approvals = Approvals(paths.approvals)
         if approvals.consume(decision.approval_kind, decision.approval_action):
             log.event(

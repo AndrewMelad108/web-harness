@@ -10,11 +10,8 @@ into the copy, so nothing is installed again.
 from __future__ import annotations
 
 import ast
-import os
-import tempfile
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,7 +22,7 @@ from ..core.locks import LockBusy
 from ..detectors.base import DiffContext
 from ..guard.globs import matches
 from ..sources import SourceFile
-from .common import Paths, added_lines, build_lock
+from .common import TESTABLE, Paths, added_lines, build_lock, copy_of
 from .js import checks as js_checks
 from .js import project as js_project
 from .mutants import Mutant, mutants
@@ -35,7 +32,6 @@ from .python.graph import PyGraph
 from .results import Problem
 
 MAX_MUTANTS = 24
-SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".py")
 SETUP = ("settings", "manage.py", "setup.py", "asgi.py", "wsgi.py")
 STOP = {True: 'raise RuntimeError("web-harness")\n', False: 'throw new Error("web-harness");\n'}
 ADVICE = (
@@ -86,35 +82,13 @@ class Group:
     files: dict[str, Runner] = field(default_factory=dict)  # each file, with its own tests
 
 
-@contextmanager
-def copy_of(root: Path, tree: str) -> Iterator[Path]:
-    """The snapshot `tree` in a temporary folder, with links to what git ignores."""
-    with tempfile.TemporaryDirectory(prefix="wh-strength-", ignore_cleanup_errors=True) as tmp:
-        copy = Path(tmp).resolve() / (root.name or "app")
-        copy.mkdir()
-        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        snapshot.git(root, "read-tree", tree, env=env)
-        snapshot.git(root, "checkout-index", "-a", "-q", f"--prefix={copy}{os.sep}", env=env)
-        listed = snapshot.git(
-            root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
-        ).stdout
-        for name in (n.rstrip("/") for n in listed.split("\0") if n):
-            if name.startswith(".web-harness") or name.endswith(("__pycache__", ".pyc")):
-                continue
-            link = copy / name
-            if not link.exists():
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to((root / name).resolve(), (root / name).is_dir())
-        yield copy
-
-
 def _candidates(ctx: DiffContext, copy: Path, cfg: dict[str, Any]) -> dict[str, list[Mutant]]:
     generated = cfg.get("paths", {}).get("generated") or DEFAULT_GENERATED
     found = {}
     for path, lines in added_lines(ctx).items():
         source = SourceFile(path, "")
         if (
-            not path.endswith(SUFFIXES)
+            not path.endswith(TESTABLE)
             or source.is_test
             or source.is_generated
             or ".config." in source.name
@@ -194,7 +168,7 @@ def _python_groups(root: Path, copy: Path, files: list[str], cfg: dict[str, Any]
             )
 
         def reach(paths: list[str], graph: PyGraph = graph, service: Any = service) -> list[str]:
-            inside = [p[len(service.rel) + 1 :] if service.rel else p for p in paths]
+            inside = [service.inside(p) for p in paths]
             return graph.tests_for(inside)[: python_checks.MAX_TEST_FILES]
 
         groups.append(Group(runner(reach(mine)), {p: runner(reach([p])) for p in mine}))
@@ -323,4 +297,4 @@ def _measure(
             result.survived.append(mutant)
 
 
-__all__ = ["Strength", "copy_of", "measure"]
+__all__ = ["Strength", "measure"]

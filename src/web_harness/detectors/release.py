@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 
 from ..platforms.js.project import LOCK_NAMES
-from .base import DiffContext, FileChange, Finding, Severity, json_object
+from .base import JS, DiffContext, FileChange, Finding, Severity, json_object
 from .facts import facts
 from .tampering import is_test
 
@@ -195,17 +195,7 @@ def _env(ctx: DiffContext) -> list[Finding]:
     for change in ctx.changes:
         if change.status == "D" or change.binary or is_test(change.path):
             continue
-        if change.suffix not in (
-            ".ts",
-            ".tsx",
-            ".js",
-            ".jsx",
-            ".mjs",
-            ".py",
-            ".vue",
-            ".svelte",
-            ".astro",
-        ):
+        if change.suffix not in (*JS, ".py"):
             continue
         old = change.old_text or ""
         for number, text in change.added:

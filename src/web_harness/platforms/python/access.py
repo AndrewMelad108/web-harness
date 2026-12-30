@@ -3,7 +3,7 @@ without a login, and as another user: the two mistakes that a passing test never
 a test logs in as the right person.
 
 Zero tokens. `access_probe.py` (Django) and `access_probe_fastapi.py` do the calling, inside the
-project's own test runner and in a temporary copy of the project (see `strength.copy_of`).
+project's own test runner and in a temporary copy of the project (see `common.copy_of`).
 Requests come from the project's tests, so they carry real data; an endpoint that no test calls
 is only tried without a login.
 
@@ -25,8 +25,8 @@ from typing import Any
 from ...core import snapshot
 from ...core.locks import LockBusy
 from ...detectors.base import DiffContext, FileChange
-from ..common import build_lock
-from ..strength import copy_of
+from ...sources import short_list
+from ..common import build_lock, copy_of
 from .checks import MAX_TEST_FILES, tests_in_copy
 from .graph import PyGraph, is_test
 from .project import PyService, load, service_for
@@ -196,9 +196,8 @@ class Access:
             ),
         ):
             if found and self.has_logins:
-                names = ", ".join(f"{e.method} {e.route}" for e in found[:8])
-                more = f" and {len(found) - 8} more" if len(found) > 8 else ""
-                lines.append(f"  {why}, so no other user: {names}{more}")
+                names = short_list([f"{e.method} {e.route}" for e in found], 8)
+                lines.append(f"  {why}, so no other user: {names}")
         return "\n".join([*lines, *(f"  Note: {note}" for note in self.notes)])
 
     def problems(self) -> list[str]:

@@ -8,6 +8,9 @@ from ..detectors.base import Finding, Severity
 from .ledger import Usage
 from .tasks import Task, TaskType
 
+# What the checks measure after the builds and the detectors, in the order it is told.
+EXTRA_CHECKS = ("smoke", "access", "proof", "strength")
+
 ICON = {"verified": "✓", "unverified": "⚠", "failed": "✗"}
 CHECK_ICON = {"passed": "✓", "could_not_check": "⚠", "failed": "✗"}
 BROWSER_STATUS = {
@@ -226,6 +229,7 @@ def review_pack(
     commit_message: str | None = None,
     crashes: list[Any] | None = None,
     browser: dict[str, Any] | None = None,
+    plan_note: list[str] | None = None,
 ) -> str:
     lines = [f"Review pack: task {task.id}, {task.title} ({task.type}, size {task.size})", ""]
     if task.ablated:
@@ -234,7 +238,10 @@ def review_pack(
         lines += ["You asked:"] + [f"- {item}" for item in plan_data["you_asked"]] + [""]
     if task.changes_asked:
         lines += ["Then you asked for:"] + [f"- {item}" for item in task.changes_asked] + [""]
-    lines += ["What changed:", diff_stat.strip() or "(no file changes)", ""]
+    lines += ["What changed (risky files first, then code, texts, tests, generated files):"]
+    lines += [diff_stat.strip() or "(no file changes)", ""]
+    if plan_note:
+        lines += [*plan_note, ""]
     if task.user_files:
         shown = ", ".join(task.user_files[:8]) + (" ..." if len(task.user_files) > 8 else "")
         lines += [f"Your own edits in this task (checked and reviewed too): {shown}", ""]
@@ -242,9 +249,7 @@ def review_pack(
     if checks:
         fresh = "" if checks["tree"] == current_tree else " (files changed after this run)"
         lines.append(f"Checks: {checks['status']}{fresh}")
-        lines += [
-            f"- {checks[x]['message']}" for x in ("smoke", "access", "strength") if checks.get(x)
-        ]
+        lines += [f"- {checks[x]['message']}" for x in EXTRA_CHECKS if checks.get(x)]
         lines += [f"- Note: {note}" for note in checks.get("notes", [])]
     qa = task.latest_receipt("qa")
     changed_after = False

@@ -9,6 +9,7 @@ from web_harness import doctor
 from web_harness.core import snapshot
 from web_harness.detectors import Finding, Severity, hidden, layers, run_all
 from web_harness.detectors.base import (
+    SCRIPTS,
     DiffContext,
     FileChange,
     _blob_text,
@@ -214,6 +215,27 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("lint or type check was suppressed", text)
         self.assertIn("silently ignored", text)
 
+    def test_a_git_hook_that_checks_less(self) -> None:
+        hook = "#!/bin/sh\nnpm test\nnpx eslint src\n"
+        weaker = {
+            "#!/bin/sh\nnpm test || true\nnpx eslint src\n": "no longer stops",
+            "#!/bin/sh\nexit 0\nnpm test\nnpx eslint src\n": "no longer stops",
+            "#!/bin/sh\nnpm test\n# npx eslint src\n": "lost a check: `npx eslint src`",
+            None: "was deleted",
+        }
+        fine = ("#!/bin/sh\nnpm test -- --run\nnpx eslint src tests\n", hook + "npx tsc\n")
+        self.write(".husky/pre-commit", hook)
+        git(self.root, "add", "-A")
+        self.base = snapshot.write_tree(self.root)
+        for text, expected in {**weaker, **dict.fromkeys(fine, "")}.items():
+            with self.subTest(text):
+                if text is None:
+                    (self.root / ".husky/pre-commit").unlink()
+                else:
+                    self.write(".husky/pre-commit", text)
+                found = self.messages("test-tampering")
+                self.assertIn(expected, found) if expected else self.assertEqual(found, "")
+
     def test_a_guide_about_code_is_not_code(self) -> None:
         self.write("docs/rules.md", "- No `catch {}`, no `@ts-ignore`, no `eslint-disable`.\n")
         text = self.messages()
@@ -363,6 +385,13 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("Raw HTML", self.messages("web-security"))
         self.write("shop/templates/list.html", "<li>{{ item.title }}</li>\n")
         self.assertEqual(self.messages("web-security"), "")
+
+    def test_every_kind_of_script_is_read(self) -> None:
+        for suffix in SCRIPTS:
+            self.write(f"src/run{suffix}", "eval(text);\nconst r = process.env.PAY_REGION;\n")
+            self.assertIn("Text is run as code", self.messages("web-security"), suffix)
+            self.assertIn("variable: PAY_REGION", self.messages("release-impact"), suffix)
+            (self.root / f"src/run{suffix}").unlink()
 
     def test_web_security(self) -> None:
         cases = {

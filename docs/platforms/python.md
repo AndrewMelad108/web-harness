@@ -49,6 +49,14 @@ change.
   `fields = "__all__"`, `shell=True`, `pickle` and `yaml.load`, `verify=False`,
   `DEBUG = True`, a file path or an address taken from the request, tokens made with `random`,
   a login token whose signature is not checked.
+- **Endpoints**: `request.data["user_id"]` compared with nothing, `create(**request.data)`, a
+  webhook without a signature check, a traceback in the answer.
+- **Removed protection**: `@login_required`, `permission_classes`, `is_valid()`, a throttle, a
+  transaction or a `try` that is gone while its code is still there.
+- **Still used**: a deleted module or a name that something imports, and an environment variable
+  that the documents still name.
+- **Hidden failures**: a request or a query whose broad `except` gives back `[]`, `{}` or `None`.
+  `except Order.DoesNotExist: return None` is fine.
 - **Migrations**: a model without its migration (Django, and SQLAlchemy with Alembic), an
   edited old migration, one that drops data, a required column with no default, an index
   that blocks writes on a big table.

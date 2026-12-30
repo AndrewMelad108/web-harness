@@ -9,19 +9,32 @@ from __future__ import annotations
 import glob
 import os
 import re
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from ..config.schema import DEFAULT_GENERATED, DEFAULT_PROTECTED, DEFAULT_SECRETS
-from ..core import browser_session
+from ..config.schema import DEFAULT_GENERATED, DEFAULT_PROTECTED, DEFAULT_SECRETS, LOCK_FILES
+from ..generated import file_says_generated
 from ..map_lookups import LOOKUPS as MAP_LOOKUPS
-from ..mcp_catalog import HARNESS, TESTER_SERVERS
 from ..paths import PROJECT_DIRNAME
-from . import mcp_rules, outside
-from .commands import NOWHERE, UNKNOWN, Segment, Word, braces, is_interpreter, options, parse, part
+from . import bodies, outside, sweeps
+from .commands import (
+    NOWHERE,
+    UNKNOWN,
+    ParsedCommand,
+    Segment,
+    Word,
+    braces,
+    is_interpreter,
+    is_long,
+    options,
+    parse,
+    part,
+    quoted,
+)
 from .globs import matches, normalize, secret_rule
 
 # The tester changes no file: it only uses the browser, in a browser test you approved.
@@ -177,21 +190,18 @@ NPM_ASK = frozenset(
      "logout", "version", "pkg", "link", "ln"}
 )  # fmt: skip
 NPM_ADD = re.compile(r"^(?:add|i|in|ins|inst|insta|instal|install|isnta?l*|it|install-test)$")
-# Lock files record what an install resolved: a hand edit breaks or poisons them.
-LOCK_FILES = frozenset(
-    {
-        "package-lock.json",
-        "npm-shrinkwrap.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
-        "bun.lock",
-        "bun.lockb",
-        "poetry.lock",
-        "uv.lock",
-        "pdm.lock",
-        "pipfile.lock",
-    }
+# A variable whose name says that it holds a secret.
+SECRET_VARIABLE = re.compile(
+    r"\$\w*(?:SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS|(?:API|PRIVATE|ACCESS|SECRET|SERVICE_ROLE)"
+    r"_?KEY|DATABASE_URL)\b",
+    re.IGNORECASE,
 )
+# Folders in which no secret of the project stands, and that take long to go through.
+NOT_SEARCHED = frozenset(
+    {"node_modules", ".git", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", "dist",
+     "build", "coverage", ".mypy_cache", ".ruff_cache", ".pytest_cache", PROJECT_DIRNAME}
+)  # fmt: skip
+MOST_FOLDERS = 5000  # that the guard looks into for secret files
 # `web-harness map` actions that change the project's settings or install software.
 MAP_ASK = {
     "on": "Turning on the code map changes the project's settings (it is built on this "
@@ -241,6 +251,20 @@ class Decision:
         return self.verdict == Verdict.ALLOW
 
 
+@dataclass
+class _Run:
+    """What one command starts, while the guard follows it from script to script."""
+
+    raw: str
+    # The files that the command itself writes, and how many times.
+    written: Counter[str] = field(default_factory=Counter)
+    # What its here documents put in them, one text for each.
+    documents: dict[str, list[str]] = field(default_factory=dict)
+    printed: str | None = ""  # what echo writes in them, or None when another program does
+    seen: set[str] = field(default_factory=set)
+    read: list[str] = field(default_factory=list)  # the scripts, for the approval
+
+
 ALLOW = Decision(Verdict.ALLOW)
 
 
@@ -277,11 +301,6 @@ def _is_open(word: str) -> bool:
     return getattr(word, "open", False)
 
 
-def _long(option: str, *names: str) -> bool:
-    """Whether a long option is one of these, or the start of one: --del is --delete."""
-    return len(option) > 2 and any(name.startswith(option) for name in names)
-
-
 def _inside(folder: str, name: str) -> Word:
     """A file in a folder, as unsure as the two of them."""
     alone = not folder or Path(os.path.expanduser(name)).is_absolute()
@@ -311,6 +330,7 @@ class Policy:
         cfg = cfg or {}
         paths = cfg.get("paths", {})
         self.root = root.resolve()
+        self._below = str(self.root).rstrip(os.sep) + os.sep  # how a path in it begins
         self.role = role
         self.task = task  # the task a team agent works on (WEB_HARNESS_TASK)
         self.secrets = list(paths.get("secrets", DEFAULT_SECRETS))
@@ -356,6 +376,8 @@ class Policy:
     def relative(self, path: str) -> str | None:
         """Path relative to the project with forward slashes, or None if outside it."""
         absolute = self._absolute(path)
+        if (text := str(absolute)).startswith(self._below):  # quicker than relative_to
+            return text[len(self._below) :].replace(os.sep, "/")
         try:
             return absolute.relative_to(self.root).as_posix()
         except ValueError:
@@ -400,6 +422,18 @@ class Policy:
             return _deny("The harness folder is private to the harness.")
         return ALLOW
 
+    def _not_yours(self, rel: str) -> str | None:
+        """Why no agent changes this file, whatever changes it: git's and the guard's own."""
+        if rel == ".git" or rel.startswith(".git/"):
+            return "Git's own files are never edited by agents."
+        if rel == PROJECT_DIRNAME or rel.startswith(f"{PROJECT_DIRNAME}/"):
+            return "The harness folder is managed by the harness only."
+        if (rule := matches(rel, GUARD_FILES)) is not None:
+            return f"{rel} configures the agents and their guard ({rule})."
+        if any(name.startswith(rel + "/") for name in GUARD_FILES):
+            return f"{rel} holds files that configure the agents and their guard."
+        return None
+
     def check_edit(self, path: str) -> Decision:
         rel = self.relative(path)
         if rel is None:
@@ -408,25 +442,22 @@ class Policy:
             return _deny(f"{path} is outside the project. Agents only change project files.")
         if (rule := secret_rule(rel, self.secrets)) is not None:
             return _deny(f"{rel} is a secret file ({rule}). Agents never touch secrets.")
-        if rel == ".git" or rel.startswith(".git/"):
-            return _deny("Git's own files are never edited by agents.")
-        if rel == PROJECT_DIRNAME or rel.startswith(f"{PROJECT_DIRNAME}/"):
-            return _deny("The harness folder is managed by the harness only.")
-        if (rule := matches(rel, GUARD_FILES)) is not None:
-            return _deny(f"{rel} configures the agents and their guard ({rule}).")
-        if any(name.startswith(rel + "/") for name in GUARD_FILES):
-            return _deny(f"{rel} holds files that configure the agents and their guard.")
+        if (reason := self._not_yours(rel)) is not None:
+            return _deny(reason)
         if self.role in READ_ONLY_ROLES:
             return _deny(f"The {self.role} role is read-only.")
         if (rule := matches(rel, self.generated)) is not None:
             return _deny(f"{rel} is generated ({rule}). Change the source it is built from.")
-        if rel.rsplit("/", 1)[-1].lower() in LOCK_FILES:
+        if matches(rel, LOCK_FILES):  # a hand edit breaks or poisons them
             return _deny(
                 f"{rel} is written by the package manager. Change the manifest, and the "
                 "install updates it."
             )
         if (rule := matches(rel, self.protected)) is not None:
             return _ask(f"{rel} is a protected file ({rule}).", "edit", rel)
+        if file_says_generated(self.root / rel):
+            why = "says in its first lines that a program writes it. Change what it is made from."
+            return _ask(f"{rel} {why}", "edit", rel)
         return ALLOW
 
     # ---- commands ----------------------------------------------------------------------
@@ -434,7 +465,7 @@ class Policy:
     def check_command(self, command: str) -> Decision:
         parsed = parse(command)
         folders, lost = self._folders(parsed.segments)
-        read = self._read_words(parsed.all_words, folders)
+        read = self._read_words(self._named(parsed), folders)
         if read is not None:
             return read
         segments = [layer for segment in parsed.segments for layer in self._layers(segment)]
@@ -450,14 +481,289 @@ class Policy:
             written += self._written(segment)
         for target in written:
             decisions += self._writes(target, folders, lost, command)
+        decisions += self._swept(segments, folders)
+        run = self._run(parsed, segments, written, folders, command)
+        decisions += self._inline(parsed, folders, run)
+        for segment in segments:
+            decisions += self._started(segment, folders, run)
         if parsed.unclear:
             why = f"The guard cannot tell what this command runs: {parsed.unclear}."
             decisions.append(_ask(why, "command", command))
         decision = _strongest(decisions)
         if decision.verdict == Verdict.ASK:
             # Bind the approval to the whole command, not only the risky part.
-            decision.approval_kind, decision.approval_action = "command", command
+            # The scripts it starts count too: an edit after the approval ends it.
+            decision.approval_kind = "command"
+            decision.approval_action = " # ".join([command, *run.read])
         return decision
+
+    def check_text(self, text: str, command: bool) -> Decision:
+        """Any text that a tool is given, whatever the tool: it may name no secret file, also
+        not in the middle of a word."""
+        for part_ in self._named(parse(text)) if command else [text]:
+            for word in re.split(r"[\s\"'=,:;()\[\]{}<>|&]+", part_):
+                rel = self.relative(word) if 3 <= len(word) <= 300 else None
+                if rel is not None and secret_rule(rel, self.secrets):
+                    return _deny(f"{rel} is a secret file. Agents never touch it.")
+        return ALLOW
+
+    def _named(self, parsed: ParsedCommand) -> list[str]:
+        """The words of a command, without what it leaves out: --exclude=.env reads no .env"""
+        words = list(parsed.all_words)
+        for segment in parsed.segments:
+            for word in sweeps.left_out(segment):
+                words.remove(word)
+        return words
+
+    # ---- what a command starts ------------------------------------------------------------
+
+    def _run(
+        self,
+        parsed: ParsedCommand,
+        segments: list[Segment],
+        written: list[str],
+        folders: list[Path],
+        raw: str,
+    ) -> _Run:
+        """What the command writes before it may run it: `cat > x.sh <<EOF ...; bash x.sh`."""
+        run = _Run(raw)
+        if not written:
+            return run
+        known = [word for word in written if not _is_open(word)]
+        for word in known:
+            run.written.update({name for f in folders for name in self._names(f, word)})
+        for word, text in parsed.documents:
+            for folder in folders:
+                run.documents.setdefault(self._at(folder, word), []).append(text)
+        quiet = {"echo", "printf", "chmod", "mkdir", "cd", "cat", "rm", "", "set", "touch"}
+        printing = [segment for segment in segments if segment.program in ("echo", "printf")]
+        others = {segment.program for segment in segments} - quiet
+        copies = any(  # what is in another file
+            segment.program == "cat" and any(not arg.startswith("-") for arg in segment.args)
+            for segment in segments
+        )
+        if not copies and all(
+            p in ("source", "make") or is_interpreter(p) or "." in p for p in others
+        ):
+            run.printed = "\n".join(arg for segment in printing for arg in segment.args)
+        else:
+            run.printed = None
+        return run
+
+    def _inline(self, parsed: ParsedCommand, folders: list[Path], run: _Run) -> list[Decision]:
+        """Code on the command line: python3 -c, node -e, a here document."""
+        decisions = []
+        for program, code in dict.fromkeys(parsed.inline):
+            written_out = bodies.commands(code, program)
+            strings = bodies.hidden(code) if written_out is not None else []
+            found = [*(written_out or []), *(strings or [])]
+            if strings is not None and not strings:
+                why = f"Which command this {program} code runs is only known when it runs."
+                decisions.append(_ask(why, "command", run.raw))
+            body = bodies.Body(f"This {program} code", "")
+            for text in dict.fromkeys(found):
+                decisions += self._judged(parse(text), body, folders, run, 1)
+            if bodies.sends(code):
+                decisions.append(_ask("This code sends data to a server.", "command", run.raw))
+            if bodies.changes_files(code):
+                for word in quoted(code):
+                    for name in {self._at(folder, word) for folder in folders}:
+                        rel = self.relative(name)
+                        if rel not in (None, ".") and (why := self._not_yours(rel)):
+                            decisions.append(_deny(why))
+        return decisions
+
+    def _started(
+        self, segment: Segment, folders: list[Path], run: _Run, depth: int = 0
+    ) -> list[Decision]:
+        """What the policy says about the scripts that a command starts."""
+        if depth > 5 or len(run.seen) >= bodies.MAX_BODIES:
+            return []
+        decisions = []
+        for body in self._bodies(segment, folders, run):
+            key = f"{body.name}\0{body.text}"
+            if key in run.seen:
+                continue
+            run.seen.add(key)
+            if body.text == UNKNOWN:
+                why = f"The command writes {body.name} and runs it, and the guard cannot read it."
+                decisions.append(
+                    _ask(f"{why} Write it with your edit tools first.", "command", run.raw)
+                )
+                continue
+            if not body.code:
+                decisions += self._judged(parse(body.text), body, folders, run, depth + 1)
+                continue
+            for text in dict.fromkeys(bodies.commands(body.text, body.code) or []):
+                found = self._judged(parse(text), body, folders, run, depth + 1)
+                # Code may do this in a folder of its own, for a test: you decide.
+                decisions += [replace(d, verdict=Verdict.ASK) if d.reason else d for d in found]
+        return decisions
+
+    def _bodies(self, segment: Segment, folders: list[Path], run: _Run) -> list[bodies.Body]:
+        """The scripts that one command starts."""
+        program, args = segment.program, segment.args
+        if program in outside.MANAGERS:
+            chosen = outside.packages_named(args)
+            return [
+                bodies.Body(f"`{program} run {name}`", text, ours=False)
+                for name in braces(outside.script_name(program, args))
+                for names, texts in outside.scripts_named(self.packages, name)
+                if not chosen or names & chosen
+                for text in texts
+            ]
+        found = []
+        if program in ("make", "gmake"):
+            folder, file, goals = bodies.makefile(args)
+            if file == "-" or file.startswith("/dev/"):
+                return [bodies.Body("a makefile", UNKNOWN)]
+            for name in [file] if file else ["GNUmakefile", "makefile", "Makefile"]:
+                if texts := self._script(_inside(folder, name), folders, run):
+                    return [
+                        bodies.Body(shown, text if text == UNKNOWN else bodies.recipes(text, goals))
+                        for shown, text in texts
+                    ]
+            return []
+        path, reader = bodies.started(segment, program, args, segment.behind)
+        if path and not _is_open(path):
+            for shown, text in self._script(path, folders, run):
+                code = "" if text == UNKNOWN else bodies.language(shown, text, reader)
+                found.append(bodies.Body(shown, text, code))
+        return found
+
+    def _script(self, word: str, folders: list[Path], run: _Run) -> list[tuple[str, str]]:
+        """(name, text) of a script, when an agent can have written it: a file of the project
+        or in the temp folder, and no generated one."""
+        found = []
+        for name in dict.fromkeys(n for folder in folders for n in self._names(folder, word)):
+            rel = self.relative(name)
+            if rel is None and not self._in_temp(name) or rel and matches(rel, self.generated):
+                continue
+            path, shown = Path(name), rel or name
+            text = bodies.read(path)
+            if name in run.written:
+                put = run.documents.get(name, [])
+                if UNKNOWN in put or run.printed is None and run.written[name] > len(put):
+                    found.append((shown, UNKNOWN))
+                text = "\n".join([text, *put, run.printed or ""])
+            if text:
+                import hashlib
+
+                found.append((shown, text))
+                short = hashlib.sha256(text.encode()).hexdigest()[:12]
+                run.read.append(f"{shown} {short}")
+        return found
+
+    def _judged(
+        self, parsed: ParsedCommand, body: bodies.Body, folders: list[Path], run: _Run, depth: int
+    ) -> list[Decision]:
+        """The commands of a script, by the rules for a command. Its files are judged more
+        loosely: a build script may write to dist, and a start script may name .env."""
+        inside, _ = self._folders(parsed.segments)
+        folders = list(dict.fromkeys([*folders, *inside]))[:20]
+        segments = [layer for segment in parsed.segments for layer in self._layers(segment)]
+        functions = set(re.findall(r"^\s*(?:function\s+)?([\w-]+)\s*\(\)", body.text, re.M))
+        decisions: list[Decision] = []
+
+        def add(decision: Decision, text: str) -> None:
+            if decision.allowed:
+                return
+            text = re.sub(r"\s+", " ", text)
+            text = text if len(text) < 80 else text[:77] + "..."
+            reason = f"{body.name} runs `{text}`. {decision.reason}"
+            decisions.append(Decision(decision.verdict, reason, "command", run.raw))
+
+        for before, segment in zip([None, *segments], segments, strict=False):
+            if segment.program in functions and not segment.wrappers:
+                continue  # its own `render`, not the program with that name
+            add(self._segment(segment, run.raw, body), segment.text)
+            download = before is not None and before.program in ("curl", "wget")
+            if download and segment.piped and is_interpreter(segment.program):
+                add(_deny("Piping a download into an interpreter is not allowed."), segment.text)
+            shows = body.ours and segment.program in sweeps.READERS
+            if shows and (secret := self._read_words(segment.args, folders)) is not None:
+                add(_ask(secret.reason, "command", run.raw), segment.text)
+            for target in self._written(segment):
+                add(self._script_writes(target, folders), segment.text)
+            decisions += self._started(segment, folders, run, depth)
+        for target in parsed.redirect_targets:
+            add(self._script_writes(target, folders), f"> {target}")
+        if body.ours:
+            for decision in self._swept(segments, folders):
+                add(_ask(decision.reason, "command", run.raw), segments[0].text)
+        for program, code in parsed.inline if depth < 5 else []:
+            for text in bodies.commands(code, program) or []:
+                decisions += self._judged(parse(text), body, folders, run, depth + 1)
+        return decisions
+
+    def _script_writes(self, word: str, folders: list[Path]) -> Decision:
+        """Only the files that no agent touches: a script writes many others."""
+        if not word or _is_open(word) or NOWHERE.match(word):
+            return ALLOW
+        for name in dict.fromkeys(n for folder in folders for n in self._names(folder, word)):
+            rel = self.relative(name)
+            if rel not in (None, ".") and (reason := self._not_yours(rel)) is not None:
+                return _deny(reason)
+        return ALLOW
+
+    # ---- secrets that nobody named ---------------------------------------------------------
+
+    @cached_property
+    def _secret_files(self) -> list[str]:
+        """The project's secret files, as relative paths."""
+        found = []
+        for count, (folder, folders, names) in enumerate(os.walk(self.root)):
+            if count > MOST_FOLDERS:
+                break
+            folders[:] = [name for name in folders if name not in NOT_SEARCHED]
+            start = os.path.join(folder, "")[len(self._below) :].replace("\\", "/")
+            found += [start + name for name in names if secret_rule(start + name, self.secrets)]
+        return found
+
+    @cached_property
+    def _ignored(self) -> list[str]:
+        try:
+            text = (self.root / ".gitignore").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        lines = [line.strip() for line in text.splitlines()]
+        return [line for line in lines if line and not line.startswith(("#", "!"))]
+
+    def _swept(self, segments: list[Segment], folders: list[Path]) -> list[Decision]:
+        """Refusals for the commands that read a whole folder with a secret file in it."""
+        decisions = []
+        for sweep in sweeps.sweeps(segments):
+            reached: list[str] = []
+            names = {n for f in folders for root in sweep.roots for n in self._names(f, root)}
+            for root in {self._absolute(name) for name in names}:
+                if root == self.home or root in self.home.parents:
+                    decisions.append(
+                        _deny("This reads your whole home folder, also the credentials in it.")
+                    )
+                if root == self.root or root in self.root.parents:
+                    below = ""
+                elif self.root in root.parents:
+                    below = root.relative_to(self.root).as_posix() + "/"
+                else:
+                    continue
+                reached += [
+                    rel
+                    for rel in self._secret_files
+                    if rel.startswith(below)
+                    and sweep.reaches(rel[len(below) :])
+                    and not (sweep.honours_gitignore and matches(rel, self._ignored))
+                ]
+            if files := list(dict.fromkeys(reached)):
+                known = list(dict.fromkeys(rel.rsplit("/", 1)[-1] for rel in files))[:4]
+                without = " ".join(sweep.leave_out.format(name) for name in known)
+                how = f", or add {without}" if sweep.leave_out else ""
+                decisions.append(
+                    _deny(
+                        f"This also reads {', '.join(files[:3])}. Agents never read secrets. "
+                        f"Name the folders you need (src, tests){how}."
+                    )
+                )
+        return decisions
 
     def _folders(self, segments: list[Segment]) -> tuple[list[Path], bool]:
         """Every folder the command may be in, and whether one of them is not known. A
@@ -546,7 +852,7 @@ class Policy:
             sub, rest = self._git_words(args)
             found, others = options(rest)
             moved = others if sub in ("rm", "mv") else []
-            moved = moved + [value for name, value in found if _long(name, "--output")]
+            moved = moved + [value for name, value in found if is_long(name, "--output")]
             for folder in reversed(self._git_folders(args)):
                 moved = [_inside(folder, name) for name in moved]
             return moved
@@ -556,18 +862,18 @@ class Policy:
             if program in ("awk", "gawk"):
                 inplace = any(value == "inplace" for _, value in found)
             else:
-                inplace = "-i" in names or any(_long(name, "--in-place") for name in names)
+                inplace = "-i" in names or any(is_long(name, "--in-place") for name in names)
             if not inplace:
                 return []
             scripted = names & {"-e", "-E", "-f"} or any(
-                _long(name, "--expression", "--file") for name in names
+                is_long(name, "--expression", "--file") for name in names
             )
             others = [other for other in others if other]  # sed -i '' on a Mac
             return others if scripted else others[1:]
         if program not in WRITERS:
             return []
         found, others = options(args, WRITERS[program], ("--target-directory",))
-        folders = [v for name, v in found if name == "-t" or _long(name, "--target-directory")]
+        folders = [v for name, v in found if name == "-t" or is_long(name, "--target-directory")]
         if program in ("tee", "truncate", "touch"):
             return others
         # A file copied into a folder keeps its name there.
@@ -588,13 +894,13 @@ class Policy:
         found, others = options(args, CURL_VALUES if curl else WGET_VALUES, known)
         into = [
             v for name, v in found
-            if name == "-P" and not curl or name not in SAVES and _long(name, *SAVES_INTO)
+            if name == "-P" and not curl or name not in SAVES and is_long(name, *SAVES_INTO)
         ]  # fmt: skip
         # --output-dir is only for the files of -o and -O, and -P for the ones without -O.
-        named = [v for name, v in found if curl and (name == "-o" or _long(name, "--output"))]
+        named = [v for name, v in found if curl and (name == "-o" or is_long(name, "--output"))]
         short = ("-D", "-c") if curl else ("-O", "-o", "-a")
         logs = SAVES[1:] if curl else SAVES
-        saved = [v for name, v in found if name in short or _long(name, *logs)]
+        saved = [v for name, v in found if name in short or is_long(name, *logs)]
         names = {name for name, _ in found}
         if names & {"-O", "--remote-name", "--remote-name-all"} if curl else "-O" not in names:
             for url in others:
@@ -602,7 +908,7 @@ class Policy:
                 if "/" in path or _is_open(url):
                     named.append(part(url, path.rsplit("/", 1)[-1]))
             header = ("--remote-header-name", "--content-disposition", "--trust-server-names")
-            if curl and "-J" in names or any(_long(name, *header) for name in names):
+            if curl and "-J" in names or any(is_long(name, *header) for name in names):
                 theirs = Word(UNKNOWN)  # the server picks the name
                 theirs.open = True
                 named.append(theirs)
@@ -619,10 +925,11 @@ class Policy:
             if words and words[0] == name and not outside.scripts_named(self.packages, name):
                 program, args = name.lower(), words[1:]
         if program != segment.program:
-            layers.append(replace(segment, program=program, args=args))
+            layers.append(replace(segment, program=program, args=args, behind=True))
         return layers
 
-    def _segment(self, segment: Segment, raw: str) -> Decision:
+    def _segment(self, segment: Segment, raw: str, body: bodies.Body | None = None) -> Decision:
+        """One command by itself. `body` is the script that it stands in, if any."""
         program, args = segment.program, segment.args
         lowered = [arg.lower() for arg in args]
         if not program:
@@ -663,12 +970,18 @@ class Policy:
         if program == "gh":
             return self._gh(args, raw)
         if program in REMOVERS:
-            return self._rm(args)
+            return self._rm(args, in_script=body is not None)
+        if program in ("echo", "printf", "printenv") and any(
+            SECRET_VARIABLE.search(arg if program != "printenv" else f"${arg}") for arg in args
+        ):
+            return _deny("This prints a secret. Agents never read secrets.")
         if program == "find" and "-delete" in args:
             return _ask("This deletes every file it finds.", "command", raw)
         if program in ("curl", "wget") and self._sends(program, args):
             return _ask("This command sends data to a server.", "command", raw)
-        if judged := self._web_command(program, args, raw):
+        # Whether a script of package.json ever ends was already told from the script's name.
+        ends = body is not None and not body.ours
+        if judged := self._web_command(program, args, raw, ends=ends):
             return judged
         if program in ("npm", "yarn", "pnpm", "bun") and args:
             return self._package_manager(program, args, raw)
@@ -696,21 +1009,22 @@ class Policy:
         found, _ = options(args, CURL_VALUES if curl else WGET_VALUES)
         short = ("-d", "-F", "-T", "-K", "-Q") if curl else ("-e",)
         for name, value in found:
-            if name == "-X" and curl or _long(name, "--request", "--method"):
+            if name == "-X" and curl or is_long(name, "--request", "--method"):
                 if value.upper() not in ("GET", "HEAD") or _is_open(value):
                     return True
-            elif name in short or name.startswith(SENDS) or _long(name, *SENDS):
+            elif name in short or name.startswith(SENDS) or is_long(name, *SENDS):
                 return True
         return False
 
     def _web_command(
-        self, program: str, args: list[str], raw: str, depth: int = 0
+        self, program: str, args: list[str], raw: str, depth: int = 0, ends: bool = False
     ) -> Decision | None:
-        """What a web project's command really runs, behind npx and package.json scripts."""
+        """What a web project's command really runs, behind npx and package.json scripts.
+        With `ends`, a server that never stops is no reason to refuse."""
         inner, rest, unknown = outside.unwrap(program, args)
         if why := outside.reason(inner, rest):
             return _ask(why, "command", raw)
-        if self.role in SUBAGENT_ROLES and outside.never_ends(inner, rest):
+        if not ends and self.role in SUBAGENT_ROLES and outside.never_ends(inner, rest):
             return self._endless(inner)
         if unknown.startswith("-"):
             why = f"`{unknown}` can change which package is downloaded and runs."
@@ -728,9 +1042,11 @@ class Policy:
             chosen = outside.packages_named(rest)
             named = [names for names, _ in packages if names & chosen]
             stopped = []
-            for names, bodies in packages:
-                segments = [segment for body in bodies for segment in parse(body).segments]
-                judged = [self._web_command(s.program, s.args, raw, depth + 1) for s in segments]
+            for names, scripts in packages:
+                segments = [segment for body in scripts for segment in parse(body).segments]
+                judged = [
+                    self._web_command(s.program, s.args, raw, depth + 1, ends) for s in segments
+                ]
                 found = [decision for decision in judged if decision is not None]
                 if asked := next((d for d in found if d.verdict == Verdict.ASK), None):
                     return asked
@@ -889,7 +1205,7 @@ class Policy:
         flags = {name for name, _ in found}
         if sub == "push":
             forced = {"-f", "-d"} & flags or any(
-                _long(flag, "--force", "--mirror", "--delete", "--prune")
+                is_long(flag, "--force", "--mirror", "--delete", "--prune")
                 or flag.startswith("--force")
                 for flag in flags
             )
@@ -900,7 +1216,7 @@ class Policy:
             return _deny(GIT_DENY[sub])
         if sub == "branch" and (
             {"-d", "-D", "-m", "-M", "-f", "-C"} & flags
-            or any(_long(flag, "--delete", "--move", "--force") for flag in flags)
+            or any(is_long(flag, "--delete", "--move", "--force") for flag in flags)
         ):
             return _deny("Deleting or renaming branches is yours to do.")
         if sub == "remote" and words and words[0] not in ("show", "get-url"):
@@ -919,13 +1235,13 @@ class Policy:
         ):
             return _ask("This changes git's settings for one command.", "command", raw)
         runs = sub == "grep" and any(
-            re.match(r"-[a-zA-Z]*O", a) or _long(a.split("=")[0], "--open-files-in-pager")
+            re.match(r"-[a-zA-Z]*O", a) or is_long(a.split("=")[0], "--open-files-in-pager")
             for a in sub_args
         )
         runs = (
             runs
             or sub in ("fetch", "ls-remote")
-            and any(_long(flag, "--upload-pack") or flag == "--exec" for flag in flags)
+            and any(is_long(flag, "--upload-pack") or flag == "--exec" for flag in flags)
         )
         if runs or any("ext::" in word for word in words):
             return _ask("This makes git run another program.", "command", raw)
@@ -956,7 +1272,7 @@ class Policy:
                 return ALLOW
         return _ask("This changes something on GitHub.", "command", raw)
 
-    def _rm(self, args: list[str]) -> Decision:
+    def _rm(self, args: list[str], in_script: bool = False) -> Decision:
         for target in options(args)[1]:
             if _is_open(target):
                 continue  # judged with the other files the command changes
@@ -966,6 +1282,8 @@ class Policy:
                 "~",
             ):
                 return _deny("Deleting the project, your home or the disk is never allowed.")
+            if in_script:
+                continue  # its files are judged by _script_writes
             if self.relative(target) is None and not self._in_temp(target):
                 return _deny(f"{target} is outside the project.")
             decision = self.check_edit(target)
@@ -1001,6 +1319,10 @@ class Policy:
     # ---- MCP tools ---------------------------------------------------------------------
 
     def check_mcp(self, tool_name: str, arguments: dict[str, Any] | None = None) -> Decision:
+        from ..core import browser_session  # here: most tool calls never need them
+        from ..mcp_catalog import HARNESS, TESTER_SERVERS
+        from . import mcp_rules
+
         tool = mcp_rules.parse(tool_name, self.connections)
         # A browser test you approved covers its tester: its clicks do not ask one by one.
         session = browser_session.for_agent(self.root, self.role, self.task)

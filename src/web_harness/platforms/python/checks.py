@@ -28,7 +28,17 @@ from ... import proc
 from ...config.schema import DEFAULT_DONE
 from ...core import snapshot
 from ...detectors.base import DiffContext
-from ..common import Paths, added_lines, build_lock, is_added, last_line, overall, plain, safe
+from ..common import (
+    Paths,
+    added_lines,
+    build_lock,
+    copy_of,
+    is_added,
+    last_line,
+    overall,
+    plain,
+    safe,
+)
 from ..results import CheckResult, Problem
 from .graph import PyGraph, is_test
 from .project import REQUIREMENTS, PyService, load, service_for
@@ -121,7 +131,7 @@ def plan_checks(
         if service is None:
             continue
         item = by_service.setdefault(service.rel, ServicePlan(service))
-        inside = path[len(service.rel) + 1 :] if service.rel and service.owns(path) else path
+        inside = service.inside(path)
         item.setup = item.setup or (setup and name != "conftest.py")
         if path.endswith(".py") and service.owns(path):
             touched.setdefault(service.rel, []).append(inside)
@@ -346,8 +356,6 @@ def _drift(text: str) -> dict[tuple[str, str], str]:
 def _drift_before(run: _Run, ctx: DiffContext) -> dict[tuple[str, str], str]:
     """The same for the project as it was before the change: other people's missing
     migrations, or another version of a package. Empty when it cannot be told."""
-    from ..strength import copy_of  # it imports this module
-
     try:
         with copy_of(ctx.root, ctx.base) as copy:
             folder = copy / run.service.rel if run.service.rel else copy

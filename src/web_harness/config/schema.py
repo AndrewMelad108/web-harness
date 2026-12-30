@@ -51,6 +51,29 @@ DEFAULT_SECRETS = [
 # Examples of the files above that hold names and no values: agents may read them.
 SECRET_EXAMPLES = (".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults")
 
+# Files with what git runs before a commit or a push.
+GIT_HOOKS = (
+    "**/.husky/**",
+    "**/.githooks/**",
+    "**/lefthook.y*ml",
+    "**/.lefthook.y*ml",
+    "**/.pre-commit-config.yaml",
+    "**/.lintstagedrc*",
+    "**/lint-staged.config.*",
+)
+# What an install resolved. A name without a slash matches in every folder.
+LOCK_FILES = (
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "pdm.lock",
+    "Pipfile.lock",
+)
 DEFAULT_PROTECTED = [
     "**/package.json",
     "pnpm-workspace.yaml",
@@ -95,6 +118,7 @@ DEFAULT_PROTECTED = [
     "**/*.tf",
     ".github/**",
     ".gitlab-ci.yml",
+    *GIT_HOOKS,
     "**/robots.txt",
 ]
 
@@ -206,6 +230,8 @@ DEFAULT_PROJECT: dict[str, Any] = {
         "mutation_minutes": 3,  # the most time it may take
         # Call every new or changed endpoint without a login and as another user.
         "access": True,
+        # Bug fixes: run the new tests on the old code, where one of them must fail.
+        "proof": True,
         "access_public": [],  # addresses open on purpose, like "/api/shops/*"
         # Work outside a task: when Claude Code says it is done, the detectors read the
         # change, and critical findings go back to it once.
@@ -326,7 +352,7 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     minutes = checks.get("mutation_minutes", 3)
     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
         problems.append("checks.mutation_minutes must be a whole number from 1 to 60")
-    for key in ("access", "on_stop"):
+    for key in ("access", "proof", "on_stop"):
         if not isinstance(checks.get(key, False), bool):
             problems.append(f"checks.{key} must be true or false")
     public = checks.get("access_public", [])

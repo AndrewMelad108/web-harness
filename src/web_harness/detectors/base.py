@@ -16,6 +16,7 @@ SCRIPTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 JS = (*SCRIPTS, ".vue", ".svelte", ".astro")
 MARKUP = (".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html")
 MAX_TEXT_BYTES = 1024 * 1024
+LONG_LINE = 2000  # characters: a longer line was written by a tool, not by a person
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -68,6 +69,15 @@ class FileChange:
 
     def added_text(self) -> str:
         return "\n".join(text for _, text in self.added)
+
+    def added_code(self) -> list[tuple[int, str]]:
+        """The added lines, without comments and without the lines that a tool wrote."""
+        marks = ("#",) if self.suffix == ".py" else ("//", "*", "/*")
+        return [
+            (number, text)
+            for number, text in self.added
+            if len(text) <= LONG_LINE and not text.lstrip().startswith(marks)
+        ]
 
 
 @dataclass

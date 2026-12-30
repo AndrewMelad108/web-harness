@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import re
 
+from ..config.schema import GIT_HOOKS
 from ..guard.globs import matches
-from .base import DiffContext, FileChange, Finding, Severity
+from .base import SCRIPTS, DiffContext, FileChange, Finding, Severity
 
 NAME = "test-tampering"
-_SCRIPTS = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts")
 
 TEST_NAMES = (
-    *(f"**/*.{kind}.{end}" for kind in ("test", "spec", "cy", "e2e") for end in _SCRIPTS),
+    *(f"**/*.{kind}{end}" for kind in ("test", "spec", "cy", "e2e") for end in SCRIPTS),
     "**/test_*.py",
     "**/*_test.py",
     "**/tests.py",
@@ -117,6 +117,12 @@ WEAKER = (
         "A failing step no longer stops the pipeline.",
     ),
 )
+HOOK_CHECK = re.compile(
+    r"\b(?:test|tests|lint|lint-staged|typecheck|type-check|check|tsc|vue-tsc|eslint|prettier|"
+    r"biome|stylelint|vitest|jest|pytest|ruff|mypy|pyright|black|flake8|bandit|commitlint|"
+    r"gitleaks|trufflehog|detect-secrets|detect-private-key|audit|pre-commit)\b"
+)
+HOOK_OFF = re.compile(r"\|\|\s*(?:true|exit 0|:)(?:\s|$)|^\s*exit 0\b|^\s*skip:\s*true|--no-verify")
 THRESHOLD = re.compile(
     r"\b(?P<name>lines|branches|functions|statements|fail_under|--cov-fail-under)\b[\"']?\s*[:=]\s*(?P<value>\d+)"
 )
@@ -191,11 +197,51 @@ def _weaker(change: FileChange) -> list[Finding]:
     ]
 
 
+def _weaker_hooks(change: FileChange) -> list[Finding]:
+    """A check that git no longer runs before a commit or a push."""
+    if change.status not in ("M", "D") or matches(change.path, GIT_HOOKS) is None:
+        return []
+
+    def runs(text: str) -> bool:
+        return bool(HOOK_CHECK.search(text)) and not text.lstrip().startswith("#")
+
+    message, line = "", None
+    if change.status == "D":
+        if any(runs(text) for text in (change.old_text or "").splitlines()):
+            message = "A git hook that checks the code was deleted."
+    elif off := next(((n, t) for n, t in change.added if HOOK_OFF.search(t)), None):
+        message, line = "A git hook no longer stops when its check fails.", off[0]
+    else:
+        # A check with other options is still a check.
+        now = set(HOOK_CHECK.findall(" ".join(t for _, t in change.added if runs(t))))
+        kept = set(
+            HOOK_CHECK.findall(" ".join(t for t in (change.new_text or "").splitlines() if runs(t)))
+        )
+        for _, text in change.removed:
+            if runs(text) and (gone := set(HOOK_CHECK.findall(text))) and not gone & (now | kept):
+                message = f"A git hook lost a check: `{text.strip()[:100]}`."
+                break
+    if not message:
+        return []
+    return [
+        Finding(
+            NAME,
+            Severity.CRITICAL,
+            change.path,
+            message,
+            line=line,
+            hint="Fix the code instead. Only the user can switch a check off.",
+            escalate=True,
+        )
+    ]
+
+
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
     for change in ctx.changes:
         path = change.path
         findings += _weaker(change)
+        findings += _weaker_hooks(change)
         test_file = is_test(path)
         if test_file and change.status == "D" and not _holds_tests(change):
             if (change.old_text or "").strip():

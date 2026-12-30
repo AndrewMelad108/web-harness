@@ -54,7 +54,7 @@ DEFAULT_URLS = {
 FAMILY_TRACKER_TOOL = {
     "linear": "linear",
     "atlassian": "jira",
-    "zoho": "zoho",
+    "zoho": "zoho-sprints",
     "github": "github",
 }
 URL_FAMILIES = (

@@ -7,12 +7,12 @@ documented way, so a check needs neither Node nor the network.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import jsonfile
 from .catalog import BY_NAME, Skill
 
 LOCK = "skills-lock.json"
@@ -75,12 +75,7 @@ def skill_hash(folder: Path, limit: Path | None = None) -> str:
 
 
 def read_lock(root: Path) -> dict[str, dict[str, Any]]:
-    path = root / LOCK
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    skills = data.get("skills") if isinstance(data, dict) else None
+    skills = jsonfile.read_object(root / LOCK).get("skills")
     return {k: v for k, v in (skills or {}).items() if isinstance(v, dict)}
 
 

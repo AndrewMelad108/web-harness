@@ -342,8 +342,9 @@ def _manifests(root: Path) -> list[Path]:
     """package.json files from the root down, never inside dependencies or build output."""
     skip = _ignored_dirs() | {"fixtures", "__fixtures__", "templates", "examples"}
     found: list[Path] = []
+    start = len(str(root).rstrip(os.sep))
     for folder, dirs, files in os.walk(root):
-        depth = len(Path(folder).relative_to(root).parts)
+        depth = folder[start:].rstrip(os.sep).count(os.sep)
         dirs[:] = (
             sorted(d for d in dirs if d not in skip and not d.startswith("."))
             if depth < MAX_DEPTH

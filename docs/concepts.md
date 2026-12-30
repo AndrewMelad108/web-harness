@@ -126,7 +126,10 @@ An agent saying "all tests pass" counts for nothing; only receipts do.
   production build when the change can break it),
 - the **detectors**, which read the diff: test tampering, unfinished work, packages the
   project does not know, hidden text, wider permissions for agents, unsafe CI workflows,
-  code that is already in the project, web security, the line between server and browser, data migrations, release impact, accessibility, the stack
+  code that is already in the project, web security, what endpoints believe and answer,
+  protection that a change takes away, deleted things that are still used, failures that look
+  like an empty answer, async mistakes, edits in generated files, the line between server and
+  browser, data migrations, release impact, accessibility, the stack
   lock (a second library for the same job), secrets, hardcoded UI text, design system
   colours, right-to-left layout, and missing translations,
 - the **architecture gate**: a new import that crosses a layer the wrong way, such as a
@@ -156,7 +159,8 @@ vendor than the Implementer whenever one is allowed. When it cannot, the report 
 ## The review pack
 
 When a task is ready, `web-harness task report` prints the **review pack**: what you
-asked, what changed, each acceptance criterion with its evidence (✓ verified,
+asked, what changed (risky files first), which files nobody planned and which planned ones
+did not change, each acceptance criterion with its evidence (✓ verified,
 ⚠ unverified, ✗ failed), findings, waivers, tokens spent, and what to test. You
 test the change in your browser, or ask an agent to try it in one and show you
 screenshots, then decide: close, commit, push, ask for a change, or roll back.
@@ -208,7 +212,9 @@ by the author's own vendor) are shown as advice, never saved as rules.
 - **Limits** cap question rounds (3), fix attempts after failed checks (3) and QA rounds (2).
 - When a provider hits a usage limit, a rate limit, an outage or a sign-in problem, the
   role moves to the next provider you allowed. The failing provider rests until its reset
-  time. Other errors stop the task instead of being hidden.
+  time. Other errors stop the task instead of being hidden. `web-harness providers` shows who
+  rests, and `web-harness providers reset` ends it. See
+  [when a CLI rests](cli-accounts.md#when-a-cli-rests).
 - Antigravity reports its quota (`agy usage --json`, agy 1.5.22 and later), so the harness
   checks it before each agy run. When the model's group is used up, the role moves on
   without spending a turn, and agy rests until the window resets. A rate-limit error while

@@ -6,11 +6,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .base import DiffContext, Finding, Severity
+from .base import JS, LONG_LINE, DiffContext, Finding, Severity
 from .tampering import is_test
 
 NAME = "web-security"
-JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro")
 PY = (".py",)
 TEMPLATES = (".html", ".jinja", ".jinja2", ".j2")  # what a Python server renders
 CRITICAL, WARNING = Severity.CRITICAL, Severity.WARNING
@@ -320,7 +319,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
             continue
         added = dict(change.added)
         for number, text in change.added:
-            if text.strip().startswith(("//", "#", "*", "/*", "<!--")) or len(text) > 2000:
+            if text.strip().startswith(("//", "#", "*", "/*", "<!--")) or len(text) > LONG_LINE:
                 continue
             if match := PUBLIC_SECRET.search(text):
                 findings.append(

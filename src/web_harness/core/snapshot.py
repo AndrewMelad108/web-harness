@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -171,16 +172,32 @@ def changed_files(root: Path, old: str, new: str) -> list[Change]:
     return [Change(parts[i][0], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
-def diff(root: Path, old: str, new: str, *paths: str) -> str:
+@contextmanager
+def _in_order(order: list[str] | None) -> Iterator[list[str]]:
+    """The option that makes git show the files in this order."""
+    if not order:
+        yield []
+        return
+    with tempfile.TemporaryDirectory(prefix="wh-order-") as folder:
+        file = Path(folder) / "order"
+        # Each line is a pattern: app/[id]/page.tsx must not mean app/i/page.tsx.
+        lines = (re.sub(r"([\\*?\[])", r"\\\1", path) for path in order)
+        file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        yield [f"-O{file}"]
+
+
+def diff(root: Path, old: str, new: str, *paths: str, order: list[str] | None = None) -> str:
     """A patch from `old` to `new` that `git apply` understands (binary files included)."""
-    args = ["diff", "--binary", "--no-color", "--no-ext-diff", old, new]
-    if paths:
-        args += ["--", *paths]
-    return git(root, *args).stdout
+    with _in_order(order) as option:
+        args = ["diff", "--binary", "--no-color", "--no-ext-diff", *option, old, new]
+        if paths:
+            args += ["--", *paths]
+        return git(root, *args).stdout
 
 
-def diff_stat(root: Path, old: str, new: str) -> str:
-    return git(root, "diff", "--stat", "--no-color", old, new).stdout
+def diff_stat(root: Path, old: str, new: str, order: list[str] | None = None) -> str:
+    with _in_order(order) as option:
+        return git(root, "diff", "--stat", "--no-color", *option, old, new).stdout
 
 
 @dataclass

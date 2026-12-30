@@ -42,6 +42,22 @@ change you ask for in the review, the Implementer may get the list once more.
 
 Tests, generated files, migrations, settings, imports, logging and error texts are left alone.
 
+## Does the test show the bug?
+
+In a bug fix, the new test must fail with the bug. The harness runs the new and changed tests on
+the code from before the fix, in the same kind of copy:
+
+| On the old code | |
+|---|---|
+| a test fails | the test shows the bug |
+| every test passes | the test says nothing about the bug: it goes back to the Implementer once |
+| the test cannot run, or it uses something the old code does not have | nothing is decided, and the report says so |
+
+A bug fix without any test goes back once too when the task is medium or large, and is only noted
+when it is small. Neither one blocks the task. Browser tests are not run, and old recorded
+snapshots are left out. `checks.proof = false` turns it off, and `checks.mutation_minutes` limits
+its time.
+
 ## Your files stay as they are
 
 The mistakes are made in a temporary copy of the project, removed afterwards. What git

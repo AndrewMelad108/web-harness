@@ -7,10 +7,9 @@ CLI really calls it, and `web-harness doctor` reads the stamp instead of guessin
 
 from __future__ import annotations
 
-import json
-import os
 from datetime import UTC, datetime, timedelta
 
+from .. import jsonfile
 from ..paths import global_state_dir
 
 REFRESH = timedelta(hours=1)  # one small write an hour at most, not one per tool call
@@ -21,11 +20,7 @@ def _path():
 
 
 def _load() -> dict[str, str]:
-    try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    return {str(k): str(v) for k, v in jsonfile.read_object(_path()).items()}
 
 
 def last(cli: str) -> datetime | None:
@@ -44,13 +39,7 @@ def mark(cli: str, now: datetime | None = None) -> None:
         previous = last(cli)
         if previous is not None and timedelta(0) <= now - previous < REFRESH:
             return
-        data = _load()
-        data[cli] = now.isoformat(timespec="seconds")
-        path = _path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        jsonfile.write(_path(), {**_load(), cli: now.isoformat(timespec="seconds")})
     except Exception:  # noqa: BLE001 - a stamp must never break or block the guard
         return
 
