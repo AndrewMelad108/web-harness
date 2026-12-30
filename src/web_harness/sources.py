@@ -89,9 +89,9 @@ class Sources:
         return [f for f in self.files(*suffixes) if f.is_test and not f.is_generated]
 
 
-def plural(n: int, singular: str, many: str | None = None) -> str:
+def plural(n: int, singular: str) -> str:
     """'1 file', '3 files'"""
-    return f"{n} {singular if n == 1 else (many or singular + 's')}"
+    return f"{n} {singular if n == 1 else singular + 's'}"
 
 
 def short_list(names: list[str], limit: int = 3) -> str:

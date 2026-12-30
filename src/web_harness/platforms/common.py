@@ -2,18 +2,51 @@
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
+import tempfile
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .. import proc
-from ..detectors.base import DiffContext
+from ..core import snapshot
+from ..core.locks import file_lock
+from ..detectors.base import SCRIPTS, DiffContext
+from ..paths import global_state_dir
 from .results import Problem
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SAFE_ARG = re.compile(r"^[\w@./+()\[\] ~$,-]+$")
+
+
+# Files whose tests can be run on them.
+TESTABLE = (*SCRIPTS, ".vue", ".svelte", ".py")
+
+
+@contextmanager
+def copy_of(root: Path, tree: str) -> Iterator[Path]:
+    """The snapshot `tree` in a temporary folder, with links to what git ignores."""
+    with tempfile.TemporaryDirectory(prefix="wh-strength-", ignore_cleanup_errors=True) as tmp:
+        copy = Path(tmp).resolve() / (root.name or "app")
+        copy.mkdir()
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        snapshot.git(root, "read-tree", tree, env=env)
+        snapshot.git(root, "checkout-index", "-a", "-q", f"--prefix={copy}{os.sep}", env=env)
+        listed = snapshot.git(
+            root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
+        ).stdout
+        for name in (n.rstrip("/") for n in listed.split("\0") if n):
+            if name.startswith(".web-harness") or name.endswith(("__pycache__", ".pyc")):
+                continue
+            link = copy / name
+            if not link.exists():
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to((root / name).resolve(), (root / name).is_dir())
+        yield copy
 
 
 @dataclass
@@ -48,6 +81,12 @@ class Paths:
         if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
             return path
         return posixpath.normpath(f"{base}/{path}") if base else posixpath.normpath(path)
+
+
+def build_lock(what: str, timeout_s: float = 30 * 60) -> AbstractContextManager[None]:
+    """One heavy job at a time on this computer: builds, tests, mutations."""
+    lock = global_state_dir() / "locks" / "build.lock"
+    return file_lock(lock, what, timeout_s=timeout_s, poll_s=2)
 
 
 def plain(text: str) -> str:

@@ -13,14 +13,13 @@ pick a model for a role only from it, with a reason. A model outside it needs th
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .. import proc
+from .. import jsonfile, proc
 from ..config.schema import PROVIDERS, ROLES, SIZES
 from ..paths import global_state_dir
 
@@ -140,18 +139,11 @@ def _cache_path() -> Path:
 
 
 def _load_cache() -> dict[str, Any]:
-    try:
-        return json.loads(_cache_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return jsonfile.read_object(_cache_path())
 
 
 def _save_cache(data: dict[str, Any]) -> None:
-    path = _cache_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    jsonfile.write(_cache_path(), data)
 
 
 @dataclass

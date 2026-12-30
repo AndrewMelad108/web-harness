@@ -223,7 +223,7 @@ class E2eTests(TempHomeTestCase):
 
 
 SERVER = r"""
-import http.server, sys, urllib.parse
+import http.server, sys, time, urllib.parse
 FORM = '''<!doctype html><title>Login</title><form method=post action=/login>
 <label>Email <input name=email type=email></label>
 <label>Password <input name=password type=password></label><button>Sign in</button></form>%s'''
@@ -243,6 +243,11 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif self.path == '/broken': self.out(500, 'Traceback')
         elif self.path == '/throws':
             self.out(200, '<!doctype html><h1>x</h1><script>null.name</script>')
+        elif self.path == '/jumps':
+            self.out(200, "<!doctype html><h1>x</h1><main style='height:400px'>y</main><script>"
+              "setTimeout(() => document.body.prepend(Object.assign(document.createElement('div'),"
+              "{style: 'height:500px'})), 300)</script><img src=/slow>")
+        elif self.path == '/slow': time.sleep(1); self.out(404, '')
         elif 'ok=1' in (self.headers.get('cookie') or ''): self.out(200, HOME)
         else: self.out(302, '', Location='/login')
     def do_POST(self):
@@ -285,6 +290,10 @@ class RealBrowserTests(TempHomeTestCase):
             self.assertEqual(bad.status, "FAIL", path)
             assert bad.crash is not None
             self.assertEqual((bad.crash.kind, bad.crash.at), (kind, path))
+
+    def test_a_page_that_jumps_is_noted(self) -> None:
+        self.assertNotIn("CLS", self.smoke("/login").message)
+        self.assertRegex(self.smoke("/jumps").message, r"/jumps: the page jumps.*CLS \d\.\d\d")
 
     def test_the_stage_logs_in_and_sees_errors(self) -> None:
         target, why = stage.choose(self.cfg, "mobile")

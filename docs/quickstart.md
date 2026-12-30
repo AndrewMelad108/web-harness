@@ -1,9 +1,12 @@
 # Quickstart
 
-The same five steps for every web project.
+The whole team, in the same five steps for every web project. If you only want the guard and
+the checks around Claude Code, read [Start in five minutes](five-minutes.md) instead: it is
+what we suggest for everyday work and small tasks.
 
 ```bash
-# 1. Install (Python 3.11+, git), from the folder that holds web-harness:
+# 1. Install (Python 3.11+, git)
+git clone https://github.com/AndrewMelad108/web-harness.git
 pipx install ./web-harness
 
 # 2. Once per computer: your CLIs, the Lead, the team, models, GitHub accounts, the guard
@@ -20,6 +23,10 @@ web-harness doctor
 claude
 > Add an empty state to the orders page.
 ```
+
+The first question of both setups is how you want to work. Pick **the whole team** in the
+global one: its default on a new computer is the guard and the checks only. Each project then
+starts from that answer and can choose again.
 
 Setup asks every question once, with a default you can take by pressing Enter. You can
 change any answer later with `web-harness config` or by asking the Lead.
@@ -40,6 +47,9 @@ your database. When something is missing, the check says so and `doctor` shows h
 
 ## What project setup asks
 
+- whether the whole team works here, or only the guard and the checks. Without the team, setup
+  skips the questions about the backend, the code map, test accounts, tickets and the Lead's
+  instructions;
 - which platforms it found (Next.js, React, Vue, Svelte, Angular, a Node.js server, a
   Python server, or plain HTML), and whether that is right;
 - which architecture new code follows, or it says the one it found when the code is clean;
@@ -48,7 +58,7 @@ your database. When something is missing, the check says so and `doctor` shows h
 - whether to open the app after the checks and look for errors (the smoke launch, off by
   default);
 - the backend agents may use (never production) and which vendors may see the code;
-- the GitHub account, the code map, the agent skills and MCP servers that fit, test
+- the GitHub account, the [Claude or Codex account](cli-accounts.md), the code map, the agent skills and MCP servers that fit, test
   accounts, where the tickets are, and the Lead's instructions in `AGENTS.md` and
   `CLAUDE.md`.
 
@@ -70,6 +80,9 @@ Try the checks on your own changes, without any agent:
 ```bash
 web-harness check
 ```
+
+The same checks can run [on every pull request](ci.md#on-a-pull-request), and
+[each time Claude Code finishes](ci.md#when-claude-code-says-it-is-done).
 
 ## Your first tasks
 

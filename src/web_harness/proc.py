@@ -24,6 +24,11 @@ class Result:
     def ok(self) -> bool:
         return self.returncode == 0 and not self.timed_out
 
+    def reason(self, lines: int) -> str:
+        """The last lines it printed, which say why it failed."""
+        said = (self.stderr or self.stdout).strip().splitlines()[-lines:]
+        return " ".join(said) or "no output"
+
 
 def run(
     args: list[str],

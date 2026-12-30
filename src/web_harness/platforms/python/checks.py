@@ -27,10 +27,18 @@ from typing import Any
 from ... import proc
 from ...config.schema import DEFAULT_DONE
 from ...core import snapshot
-from ...core.locks import file_lock
 from ...detectors.base import DiffContext
-from ...paths import global_state_dir
-from ..common import Paths, added_lines, is_added, last_line, overall, plain, safe, tail
+from ..common import (
+    Paths,
+    added_lines,
+    build_lock,
+    copy_of,
+    is_added,
+    last_line,
+    overall,
+    plain,
+    safe,
+)
 from ..results import CheckResult, Problem
 from .graph import PyGraph, is_test
 from .project import REQUIREMENTS, PyService, load, service_for
@@ -123,7 +131,7 @@ def plan_checks(
         if service is None:
             continue
         item = by_service.setdefault(service.rel, ServicePlan(service))
-        inside = path[len(service.rel) + 1 :] if service.rel and service.owns(path) else path
+        inside = service.inside(path)
         item.setup = item.setup or (setup and name != "conftest.py")
         if path.endswith(".py") and service.owns(path):
             touched.setdefault(service.rel, []).append(inside)
@@ -159,7 +167,6 @@ class _Run:
     installed: set[str] = field(default_factory=set)
     problems: list[Problem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    tail: str = ""
     timed_out: bool = False
     env: dict[str, str] = field(default_factory=lambda: dict(ENV))
 
@@ -349,8 +356,6 @@ def _drift(text: str) -> dict[tuple[str, str], str]:
 def _drift_before(run: _Run, ctx: DiffContext) -> dict[tuple[str, str], str]:
     """The same for the project as it was before the change: other people's missing
     migrations, or another version of a package. Empty when it cannot be told."""
-    from ..strength import copy_of  # it imports this module
-
     try:
         with copy_of(ctx.root, ctx.base) as copy:
             folder = copy / run.service.rel if run.service.rel else copy
@@ -451,7 +456,6 @@ def _tests(run: _Run, extra: list[str]) -> None:
     else:
         run.missing("pytest")
         return
-    run.tail = tail(out)
     if out.timed_out:
         run.timed_out = True
         minutes = f"{run.timeout_s // 60:.0f}"
@@ -594,14 +598,12 @@ def check(
     if not plan.tasks:
         return CheckResult("SKIPPED", plan, [], 0.0)
     start = time.monotonic()
-    lock = global_state_dir() / "locks" / "build.lock"
-    with file_lock(lock, f"Python checks in {root.name}", timeout_s=wait_for_lock_s, poll_s=2):
+    with build_lock(f"Python checks in {root.name}", wait_for_lock_s):
         runs = [run_service(item, plan, ctx, cfg, timeout_s) for item in plan.services]
     problems = [p for run in runs for p in run.problems]
     notes = [n for run in runs for n in run.notes]
-    output = next((run.tail for run in runs if run.problems and run.tail), "")
     status = overall(problems, any(run.timed_out for run in runs))
-    return CheckResult(status, plan, problems, time.monotonic() - start, output, notes)
+    return CheckResult(status, plan, problems, time.monotonic() - start, notes)
 
 
 __all__ = ["check", "is_test", "plan_checks", "tests_in_copy"]

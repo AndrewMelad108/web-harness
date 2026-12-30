@@ -6,14 +6,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .base import DiffContext, Finding, Severity
+from .base import JS, LONG_LINE, DiffContext, Finding, Severity
 from .tampering import is_test
 
 NAME = "web-security"
-JS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro")
 PY = (".py",)
 TEMPLATES = (".html", ".jinja", ".jinja2", ".j2")  # what a Python server renders
 CRITICAL, WARNING = Severity.CRITICAL, Severity.WARNING
+
+# What a visitor sends, as the code reads it.
+FROM_REQUEST = r"\b(?:req|request|ctx\.request)\.(?:params|query|body)\b"
+PY_REQUEST = r"\brequest\.(?:GET|POST|args|form|json|data|query_params|path_params)\b"
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,7 @@ RULES = (
         WARNING,
         "Raw HTML goes into the page.",
         "Use text. If it must be HTML, clean it first with the project's sanitizer.",
-        SANITIZED,
+        re.compile(rf"{SANITIZED.pattern}|\.innerHTML\s*=\s*(?:''|\"\"|``)\s*;?\s*$", re.I),
     ),
     Rule(  # apart from the rule above: "sanitizer" in the line is not a sanitizer's work
         JS,
@@ -213,7 +216,79 @@ RULES = (
         "Every field of the model is exposed.",
         "List the fields the client needs.",
     ),
+    Rule(
+        JS,
+        re.compile(r"\bcors\(\s*\)"),
+        WARNING,
+        "Any site may call this server (CORS *).",
+        "List the origins that need it.",
+    ),
+    Rule(
+        JS,
+        re.compile(rf"\b(?:readFile|createReadStream|writeFile|createWriteStream|unlink|rm|sendFile|"
+                   rf"download|join|resolve)(?:Sync)?\([^;]*{FROM_REQUEST}"),
+        WARNING,
+        "A file path is built from the request, so it can leave its folder (../).",
+        "Take the file's name only (path.basename), or check that the full path stays inside.",
+        re.compile(r"basename\(|\broot\s*:|Promise|encodeURIComponent"),
+    ),
+    Rule(
+        JS,
+        re.compile(rf"\b(?:fetch|axios(?:\.\w+)?|got(?:\.\w+)?)\(\s*{FROM_REQUEST}"),
+        WARNING,
+        "The server opens an address that the visitor chose, also inside your network.",
+        "Allow only the hosts it needs.",
+    ),
+    Rule(
+        JS,
+        re.compile(r"\b\w*(?:token|secret|(?<![a-z])otp|password|nonce|resetCode|sessionId|apiKey)\w*"
+                   r"\s*[:=][^;]*Math\.random\(", re.I),
+        WARNING,
+        "A secret is made with Math.random, which can be guessed.",
+        "Use crypto.randomUUID() or crypto.getRandomValues().",
+    ),
+    Rule(
+        JS,
+        re.compile(r"\balgorithms\s*:\s*\[[^\]]*['\"]none['\"]", re.I),
+        CRITICAL,
+        "A login token without a signature is accepted.",
+        "Name the algorithm you sign with.",
+    ),
+    Rule(
+        PY,
+        re.compile(r"\bverify_signature['\"]?\s*[:=]\s*False|"
+                   r"\balgorithms\s*=\s*\[[^\]]*['\"]none['\"]", re.I),
+        CRITICAL,
+        "A login token without a checked signature is accepted.",
+        "Check the signature, and name the algorithm.",
+    ),
+    Rule(
+        PY,
+        re.compile(rf"(?:\bopen|\bPath|\bos\.path\.join|\bFileResponse|\bsend_file)\([^#]*{PY_REQUEST}"),
+        WARNING,
+        "A file path is built from the request, so it can leave its folder (../).",
+        "Take the file's name only, or check that the resolved path stays inside.",
+        re.compile(r"secure_filename|basename|\.name\b"),
+    ),
+    Rule(
+        PY,
+        re.compile(rf"\b(?:requests|httpx|client|session)\.(?:get|post|put|request|head)\(\s*{PY_REQUEST}"),
+        WARNING,
+        "The server opens an address that the visitor chose, also inside your network.",
+        "Allow only the hosts it needs.",
+    ),
+    Rule(
+        PY,
+        re.compile(r"\b\w*(?:token|secret|(?<![a-z])otp|password|nonce|reset_code|api_key)\w*"
+                   r"\s*=[^#]*(?<![\w.])random\.(?:choices?|rand\w+|sample|getrandbits)\(", re.I),
+        WARNING,
+        "A secret is made with random, which can be guessed.",
+        "Use the secrets module.",
+    ),
 )  # fmt: skip
+# `target[key] = merge(target[key], ...)`: a key named __proto__ changes every object.
+DEEP_MERGE = re.compile(r"(\w+)\[(\w+)\]\s*=\s*\w*(?:merge|extend|assign)\w*\(\s*\1\[\2\]", re.I)
+SAFE_KEYS = re.compile(r"__proto__|hasOwn|Object\.create\(null\)|new Map\(")
 # A public prefix puts the value in the JavaScript that every visitor downloads.
 PUBLIC_SECRET = re.compile(
     r"\b(?:NEXT_PUBLIC|VITE|NUXT_PUBLIC|PUBLIC|REACT_APP|GATSBY|EXPO_PUBLIC)_\w*"
@@ -244,7 +319,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
             continue
         added = dict(change.added)
         for number, text in change.added:
-            if text.strip().startswith(("//", "#", "*", "/*", "<!--")) or len(text) > 2000:
+            if text.strip().startswith(("//", "#", "*", "/*", "<!--")) or len(text) > LONG_LINE:
                 continue
             if match := PUBLIC_SECRET.search(text):
                 findings.append(
@@ -255,6 +330,22 @@ def detect(ctx: DiffContext) -> list[Finding]:
                         f"{match.group(0)} would reach every visitor's browser.",
                         line=number,
                         hint="Remove the public prefix and read it on the server.",
+                        escalate=True,
+                    )
+                )
+            if (
+                change.suffix in JS
+                and DEEP_MERGE.search(text)
+                and not SAFE_KEYS.search(change.new_text or "")
+            ):
+                findings.append(
+                    Finding(
+                        NAME,
+                        WARNING,
+                        change.path,
+                        "Objects are merged key by key: data with __proto__ changes every object.",
+                        line=number,
+                        hint="Skip __proto__, constructor and prototype.",
                         escalate=True,
                     )
                 )

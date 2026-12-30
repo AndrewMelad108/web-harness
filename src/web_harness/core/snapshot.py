@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,11 +42,67 @@ def git(
     return result
 
 
+BLOBS_AT_ONCE = 300
+
+
+def blobs(root: Path, tree: str, paths: list[str], max_bytes: int) -> Iterator[tuple[str, str]]:
+    """(path, text) of the text files in `tree`, read by one git process, whatever their
+    number. Files that are missing, binary or larger than `max_bytes` are left out."""
+    paths = [p for p in paths if "\n" not in p]
+    for at in range(0, len(paths), BLOBS_AT_ONCE):  # not every text in memory together
+        yield from _blobs(root, tree, paths[at : at + BLOBS_AT_ONCE], max_bytes)
+
+
+def _blobs(root: Path, tree: str, paths: list[str], max_bytes: int) -> Iterator[tuple[str, str]]:
+    wanted = "".join(f"{tree}:{path}\n" for path in paths).encode()
+    sizes = subprocess.run(
+        ["git", "cat-file", "--batch-check"], cwd=root, input=wanted, capture_output=True
+    ).stdout.splitlines()
+    small = []
+    for path, line in zip(paths, sizes, strict=False):
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == b"blob" and int(parts[2]) <= max_bytes:
+            small.append((path, parts[0], int(parts[2])))
+    out = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        cwd=root,
+        input=b"".join(sha + b"\n" for _, sha, _ in small),
+        capture_output=True,
+    ).stdout
+    at = 0
+    for path, _, size in small:
+        at = out.index(b"\n", at) + 1
+        data = out[at : at + size]
+        at += size + 1
+        if b"\0" not in data[:8000]:
+            yield path, data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def head(root: Path) -> str | None:
     result = git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}", check=False)
     if not result.ok:
         return None
     return result.stdout.strip() or None
+
+
+def tree_of(root: Path, commit: str | None) -> str:
+    """The tree of a commit; the empty tree in a repository without commits."""
+    if not commit:
+        return EMPTY_TREE
+    return git(root, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+
+def fork_point(root: Path, branch: str) -> str:
+    """The commit where the work here left `branch`."""
+    if branch.startswith("-"):
+        raise GitError(f"{branch} is not a branch.")
+    found = git(root, "merge-base", "HEAD", branch, check=False)
+    if commit := found.stdout.strip():
+        return commit
+    raise GitError(
+        f"git knows no commit that this work and {branch} share. In CI, fetch the whole "
+        "history (fetch-depth: 0)."
+    )
 
 
 def global_git_value(key: str) -> str:
@@ -114,16 +172,32 @@ def changed_files(root: Path, old: str, new: str) -> list[Change]:
     return [Change(parts[i][0], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
 
-def diff(root: Path, old: str, new: str, *paths: str) -> str:
+@contextmanager
+def _in_order(order: list[str] | None) -> Iterator[list[str]]:
+    """The option that makes git show the files in this order."""
+    if not order:
+        yield []
+        return
+    with tempfile.TemporaryDirectory(prefix="wh-order-") as folder:
+        file = Path(folder) / "order"
+        # Each line is a pattern: app/[id]/page.tsx must not mean app/i/page.tsx.
+        lines = (re.sub(r"([\\*?\[])", r"\\\1", path) for path in order)
+        file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        yield [f"-O{file}"]
+
+
+def diff(root: Path, old: str, new: str, *paths: str, order: list[str] | None = None) -> str:
     """A patch from `old` to `new` that `git apply` understands (binary files included)."""
-    args = ["diff", "--binary", "--no-color", "--no-ext-diff", old, new]
-    if paths:
-        args += ["--", *paths]
-    return git(root, *args).stdout
+    with _in_order(order) as option:
+        args = ["diff", "--binary", "--no-color", "--no-ext-diff", *option, old, new]
+        if paths:
+            args += ["--", *paths]
+        return git(root, *args).stdout
 
 
-def diff_stat(root: Path, old: str, new: str) -> str:
-    return git(root, "diff", "--stat", "--no-color", old, new).stdout
+def diff_stat(root: Path, old: str, new: str, order: list[str] | None = None) -> str:
+    with _in_order(order) as option:
+        return git(root, "diff", "--stat", "--no-color", *option, old, new).stdout
 
 
 @dataclass

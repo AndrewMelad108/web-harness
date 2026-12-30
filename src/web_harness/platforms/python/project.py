@@ -43,6 +43,10 @@ class PyService:
     def owns(self, path: str) -> bool:
         return not self.rel or path.startswith(self.rel + "/")
 
+    def inside(self, path: str) -> str:
+        """A path from the project's root, as this service's folder sees it."""
+        return path[len(self.rel) + 1 :] if self.rel and self.owns(path) else path
+
     def _parents(self) -> list[Path]:
         """The service's folder and the ones above it, up to the project's root."""
         found = [self.dir]

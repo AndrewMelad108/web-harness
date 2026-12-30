@@ -130,8 +130,7 @@ def add(
                 outcome.installed.append(skill.name)
                 continue
             if not result.ok:
-                tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
-                problem = "the installer failed: " + (" ".join(tail) or "no output")
+                problem = f"the installer failed: {result.reason(3)}"
             outcome.failed[skill.name] = problem
             if (root / SKILLS_DIR / skill.name).exists():
                 runner(remove_argv([skill.name]), cwd=root, env=ENV, timeout=TIMEOUT_S)

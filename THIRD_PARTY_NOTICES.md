@@ -24,9 +24,29 @@ These projects shaped the design of mobile-harness. No code was copied from them
 - **BMAD Method**: PASS / CONCERNS / FAIL / WAIVED quality gates.
 - **superpowers** (MIT): systematic, root-cause-first debugging.
 
+Ideas that web-harness added on top. No code was copied from them either.
+
+- **destructive_command_guard** by Jeffrey Emanuel: its list of commands that destroy work was
+  tried on the guard to find what it missed.
+- **aislop** (MIT): code that says it is not finished, and imports that no manifest has.
+- **DiffGate** (Apache-2.0): the same checks on a pull request, code that is written again, and the
+  holes that agents often add in an edit.
+- **Agents Shipgate** by ThreeMoonsLab: a change to what agents may do is shown before it merges.
+- **The 3 Levels of Harness Engineering**, a video by Leon van Zyl: a check when the agent says
+  it is done.
+- **pi-warden**: the guard reads the scripts that a command starts.
+- **stop-that-shit**: failures that look like an empty answer, and changes outside the plan.
+- **agentlint**: protection that a change removes.
+- **OpenLore**: generated files that say so, and names that nothing defines any more.
+- **Ultimate Bug Scanner** by Jeffrey Emanuel: async mistakes and listeners that nobody removes.
+- **cc-sdd**: the change compared with the files of the plan.
+- **everything-claude-code**: git hooks as protected files, and a test that fails before the fix.
+- **vibe-shield** and **vibeguard**: the owner taken from the request, and unsigned webhooks.
+- A Conf42 talk by Oleksandr Kryvchenko: the ways to read a secret that the guard is tried with.
+
 ## Tools that web-harness can install for you
 
 web-harness does not bundle these tools. With your consent, it installs them from
 their official sources, pinned to exact versions, under their own licenses. See
-`src/web_harness/skills/catalog.py` (agent skills) and `src/web_harness/mcp/catalog.py`
+`src/web_harness/skills/catalog.py` (agent skills) and `src/web_harness/mcp_catalog.py`
 (MCP servers) for the full lists, sources, pinned versions and licenses.

@@ -27,8 +27,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .. import credstore
+from ..mcp_catalog import Server, find
 from ..redact import looks_like_secret
-from .catalog import Server, find
 
 SECRET_REF = "secret:"
 ENV_REF = "env:"

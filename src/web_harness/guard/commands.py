@@ -13,13 +13,12 @@ import math
 import os
 import re
 import shlex
-import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=")
-_SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "pwsh", "powershell", "cmd"}
-_POWERSHELLS = {"pwsh", "powershell"}
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "pwsh", "powershell", "cmd"}
+POWERSHELLS = {"pwsh", "powershell"}
 _KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac", "{", "}"}
 _KEYWORDS |= {"!", "coproc"}
 # Programs that run another program -> their options: the short ones that take a value, the
@@ -191,25 +190,35 @@ class Segment:
     args: list[str] = field(default_factory=list)
     wrappers: list[str] = field(default_factory=list)
     variables: list[str] = field(default_factory=list)  # set for this command: GIT_PAGER=cat
+    piped: bool = False  # it reads what the command before it prints
+    behind: bool = False  # another program starts it: `uv run x`
 
 
 @dataclass
 class ParsedCommand:
-    raw: str
     segments: list[Segment]
     redirect_targets: list[str]
     all_words: list[str]
     tricky: bool  # eval, command substitution, nested shells...
     unclear: str = ""  # why the guard cannot tell what it runs
+    # (the interpreter, the code it is given): python -c, node -e, a here document
+    inline: list[tuple[str, str]] = field(default_factory=list)
+    # (the file, the text that a here document puts in it)
+    documents: list[tuple[str, str]] = field(default_factory=list)
 
 
 def is_interpreter(program: str) -> bool:
-    return program in _SHELLS or _INTERPRETER.match(program) is not None
+    return program in SHELLS or _INTERPRETER.match(program) is not None
 
 
 def quoted(code: str) -> list[str]:
     """The strings in a piece of code: open('.env') holds .env."""
     return [match[2] for match in _QUOTED.finditer(code)]
+
+
+def is_long(option: str, *names: str) -> bool:
+    """Whether a long option is one of these, or the start of one: --del is --delete."""
+    return len(option) > 2 and any(name.startswith(option) for name in names)
 
 
 def options(
@@ -287,7 +296,7 @@ def _first_brace(text: str) -> list[str] | None:
     return None
 
 
-def _program_name(word: str) -> str:
+def program_name(word: str) -> str:
     name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name[:-4] if name.endswith(".exe") else name
 
@@ -370,6 +379,8 @@ class _Reader:
         self.segments: list[Segment] = []
         self.targets: list[str] = []
         self.extra: list[str] = []  # words outside the segments: input files, shell arguments
+        self.inline: list[tuple[str, str]] = []
+        self.written: list[tuple[str, str]] = []  # the here documents that become files
         self.unclear = ""
         self.tricky = False
         # here documents to come: (last line, tabs removed, quoted, the command's input)
@@ -399,6 +410,8 @@ class _Reader:
         self.segments += inner.segments
         self.targets += inner.targets
         self.extra += inner.extra
+        self.inline += inner.inline
+        self.written += inner.written
         self._doubt(inner.unclear)
 
     def _nested(self, text: str, same: bool = False) -> None:
@@ -444,6 +457,8 @@ class _Reader:
         if inner in ("pwd", "git rev-parse --show-toplevel"):
             return _word(".")
         if re.fullmatch(r"mktemp(?: -[dqu]+)?", inner):
+            import tempfile  # here: most tool calls never need it
+
             return _word(tempfile.gettempdir().replace("\\", "/") + "/mktemp")
         if re.fullmatch(r"date(?: -u)? (['\"]?)\+(?:%[YmdHMSsNjFT]|[\d_:-])+\1", inner):
             return _word("0")
@@ -767,9 +782,11 @@ class _Reader:
             self.extra += [name for value in _values(target) for name in value.split()]
         elif sign in ("<", "<&"):
             stdin.setdefault("kind", _word("file"))
+            stdin["file"] = target
             self.extra += _values(target)
         else:
             self.targets += [v for v in _values(target) if v and not NOWHERE.match(v)]
+            stdin["into"] = target
 
     def _read_documents(self) -> None:
         documents, self.documents = self.documents, []
@@ -785,14 +802,18 @@ class _Reader:
                 lines.append(line)
             body = "\n".join(lines)
             program = owner.get("program", "")
-            if program in _SHELLS:
+            if program in SHELLS:
                 self._nested(body)
                 continue
             if not quoted_ and re.search(r"\$[({]|`", body):
                 self._text(body)
             if is_interpreter(program):
                 self.extra += quoted(body)
-            elif program not in ("cat", "tee"):  # text for a file names no file
+                self.inline.append((program, body))
+            elif program in ("cat", "tee"):  # text for a file names no file
+                if into := owner.get("into"):
+                    self.written.append((into, UNKNOWN if "more" in owner else body))
+            else:
                 self.extra += body.split()
 
     def _commands(
@@ -802,7 +823,7 @@ class _Reader:
         start = 0
         while start < len(words) and (words[start] in _KEYWORDS or _ASSIGNMENT.match(words[start])):
             start += 1
-        name = _program_name(words[start]) if start < len(words) else ""
+        name = program_name(words[start]) if start < len(words) else ""
         before = [_joined(word) for word in words[:start]]
         rest = words[start:]
         if name in _SET_VARIABLES:  # export X=$Y is not split
@@ -839,7 +860,7 @@ class _Reader:
             if first == "function":
                 rest = rest[2:]
                 continue
-            name = _program_name(first)
+            name = program_name(first)
             if name not in _WRAPPERS or (name == "command" and rest[1:2] in (["-v"], ["-V"])):
                 break
             wrappers.append(name)
@@ -882,8 +903,8 @@ class _Reader:
             ]
         elif "xargs" in wrappers:
             rest.append(_word(UNKNOWN, open_=True))
-        program, args = _program_name(rest[0]), rest[1:]
-        if stdin.get("program") not in _SHELLS:
+        program, args = program_name(rest[0]), rest[1:]
+        if stdin.get("program") not in SHELLS:
             stdin["program"] = _word(program)
         if (
             rest[0].open
@@ -906,17 +927,28 @@ class _Reader:
             if any(a.open for a in code):
                 self._doubt(f"{program} runs text that is only known when it runs")
             self._nested(" ".join(code), same=True)
-        elif program in _SHELLS and self._shell(program, args, stdin, piped):
+        elif program in SHELLS and self._shell(program, args, stdin, piped):
             self.extra += args
         else:
-            segment = Segment(" ".join(words), list(words), program, args, wrappers, variables)
+            text = " ".join(words)
+            if is_interpreter(program) and not args and "file" in stdin:
+                args = [stdin["file"]]  # `bash < x.sh` runs x.sh
+            segment = Segment(text, list(words), program, args, wrappers, variables, piped)
             self.segments.append(segment)
+            if program == "cat" and any(not arg.startswith("-") for arg in args):
+                stdin["more"] = _word("yes")  # a here document is not all that it writes
             if program == "find":
                 self._find(list(args))
             if program == "script":
                 self._recorded(args, piped)
+            if program == "tee" and (files := [a for a in args if not a.startswith("-")]):
+                stdin["into"] = files[0]
             if is_interpreter(program):
                 self.extra += [text for arg in args for text in quoted(arg)]
+                codes = [*args, *_values(stdin.get("text", _word("")))]
+                self.inline += [(program, code) for code in codes if "(" in code or " " in code]
+                if piped and program not in SHELLS and all(arg == "-" for arg in args):
+                    self._doubt(f"{program} runs what another command prints")
             before = len(self.segments)
         self.shell.exported -= alone
         for name, values in kept.items():
@@ -1033,7 +1065,7 @@ class _Reader:
         while rest and re.match(r"[-+].", rest[0]):
             option = rest.pop(0)
             low = option.lower()
-            if program in _POWERSHELLS:
+            if program in POWERSHELLS:
                 if low.startswith(("-e", "/e")) and not low.startswith("-ex"):
                     self._doubt("it runs an encoded command")
                     return True
@@ -1092,10 +1124,11 @@ def parse(command: str) -> ParsedCommand:
     if any(getattr(w, "glob", False) and len(braces(w)) >= MAX_NAMES for w in words):
         reader._doubt("one of its patterns stands for too many files")
     return ParsedCommand(
-        command,
         reader.segments,
         reader.targets,
         words,
         reader.tricky,
         reader.unclear,
+        reader.inline,
+        reader.written,
     )

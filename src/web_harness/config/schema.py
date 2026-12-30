@@ -51,6 +51,29 @@ DEFAULT_SECRETS = [
 # Examples of the files above that hold names and no values: agents may read them.
 SECRET_EXAMPLES = (".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults")
 
+# Files with what git runs before a commit or a push.
+GIT_HOOKS = (
+    "**/.husky/**",
+    "**/.githooks/**",
+    "**/lefthook.y*ml",
+    "**/.lefthook.y*ml",
+    "**/.pre-commit-config.yaml",
+    "**/.lintstagedrc*",
+    "**/lint-staged.config.*",
+)
+# What an install resolved. A name without a slash matches in every folder.
+LOCK_FILES = (
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "pdm.lock",
+    "Pipfile.lock",
+)
 DEFAULT_PROTECTED = [
     "**/package.json",
     "pnpm-workspace.yaml",
@@ -95,6 +118,7 @@ DEFAULT_PROTECTED = [
     "**/*.tf",
     ".github/**",
     ".gitlab-ci.yml",
+    *GIT_HOOKS,
     "**/robots.txt",
 ]
 
@@ -127,6 +151,8 @@ DEFAULT_GENERATED = [
 
 DEFAULT_GLOBAL: dict[str, Any] = {
     "schema_version": SCHEMA_VERSION,
+    # false: the guard and the checks only. The Lead's instructions stay out of the project.
+    "team": {"enabled": True},
     "lead": {"provider": "claude", "name": "Lead", "language": "en"},
     "roles": {
         "planner": {"providers": ["claude", "codex", "agy"]},
@@ -206,7 +232,12 @@ DEFAULT_PROJECT: dict[str, Any] = {
         "mutation_minutes": 3,  # the most time it may take
         # Call every new or changed endpoint without a login and as another user.
         "access": True,
+        # Bug fixes: run the new tests on the old code, where one of them must fail.
+        "proof": True,
         "access_public": [],  # addresses open on purpose, like "/api/shops/*"
+        # Work outside a task: when Claude Code says it is done, the detectors read the
+        # change, and critical findings go back to it once.
+        "on_stop": False,
     },
     "web": {
         # The app a browser test opens. Empty values are found by themselves.
@@ -255,6 +286,11 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
         else:
             out[key] = copy.deepcopy(value)
     return out
+
+
+def team_on(cfg: dict[str, Any]) -> bool:
+    """Whether a Lead and a team work here, or only the guard and the checks."""
+    return cfg.get("team", {}).get("enabled", True) is not False
 
 
 def is_local(url: str) -> bool:
@@ -323,8 +359,9 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     minutes = checks.get("mutation_minutes", 3)
     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
         problems.append("checks.mutation_minutes must be a whole number from 1 to 60")
-    if not isinstance(checks.get("access", True), bool):
-        problems.append("checks.access must be true or false")
+    for key in ("access", "proof", "on_stop"):
+        if not isinstance(checks.get(key, False), bool):
+            problems.append(f"checks.{key} must be true or false")
     public = checks.get("access_public", [])
     if not isinstance(public, list) or not all(isinstance(item, str) for item in public):
         problems.append("checks.access_public must be a list of texts")
@@ -332,6 +369,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     for part in cfg.get("eval", {}).get("off") or []:
         if part not in ("planner", "qa", "checks", "skills", "code_map"):
             problems.append(f"eval.off has an unknown part: {part}")
+    if not isinstance(cfg.get("team", {}).get("enabled", True), bool):
+        problems.append("team.enabled must be true or false")
     if not isinstance(cfg.get("map", {}).get("enabled", False), bool):
         problems.append("map.enabled must be true or false")
     budget_cfg = cfg.get("budget", {})
@@ -366,6 +405,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
 def warnings(cfg: dict[str, Any]) -> list[str]:
     """Things that are allowed but deserve attention."""
     notes: list[str] = []
+    if not team_on(cfg):
+        return notes
     allowed = cfg.get("privacy", {}).get("allowed_providers", list(PROVIDERS))
     roles = cfg.get("roles", {})
     impl = [n for n in roles.get("implementer", {}).get("providers", []) if n in allowed]

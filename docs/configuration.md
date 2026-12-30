@@ -16,12 +16,18 @@ web-harness config set budget.M 600000 --scope project
 web-harness config set git.allow_commit true  # global by default
 ```
 
+`team.enabled` works for one project or for all of them. When you change it inside a project,
+the Lead's instructions there are added or taken out right away.
+
 Invalid values are refused with the reason. When an agent asks to change a setting, the
 guard asks you first.
 
 ## Global settings
 
 ```toml
+[team]
+enabled = true          # false: the guard and the checks only, and no Lead's instructions
+
 [lead]
 provider = "claude"     # who you talk to: claude | codex | agy
 name = "Lead"           # how it introduces itself
@@ -84,6 +90,13 @@ allow_commit = false    # may a finished task be committed when you ask?
 allow_push = false      # may it be pushed when you ask?
 account = ""            # set per project: the GitHub account it uses (see accounts.md)
 
+[provider_profiles.claude.work]     # a second account for one CLI (see cli-accounts.md)
+dir = "~/.claude-profiles/work"     # its own CLAUDE_CONFIG_DIR or CODEX_HOME; not for agy
+email = "me@acme.example"           # the account you expect to be signed in there
+
+[providers]             # which profile each CLI uses; a project can pick another
+claude = ""             # "" = the CLI's own sign-in
+
 [connections.zoho]      # your own MCP servers (see connections.md)
 transport = "http"      # http (remote) or stdio (local)
 url = "secret:zoho/url" # secret:<name> lives in your credential store; env:<VAR> also works
@@ -143,7 +156,9 @@ definition_of_done = ["compile", "lint", "impacted_tests", "style", "detectors"]
 mutation = "auto"         # do the tests notice mistakes? auto (M and L), always, never
 mutation_minutes = 3      # the most time that may take; see test-strength.md
 access = true             # call new endpoints as the wrong person; see access-check.md
+proof = true              # bug fixes: the new test must fail on the old code
 access_public = []        # addresses open on purpose, like "/api/shops/*"
+on_stop = false           # read the change when Claude Code says it is done; see ci.md
 
 [privacy]
 allowed_providers = ["claude"]   # only these vendors may see this project's code

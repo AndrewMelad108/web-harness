@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from . import proc
+from .map_lookups import BUDGET, DEPTH, LOOKUPS
 from .paths import ProjectPaths
 
 PACKAGE = "graphifyy"  # the official package (double y); other graphify* packages are not it
@@ -34,24 +35,6 @@ URL = "https://github.com/Graphify-Labs/graphify"
 LICENSE = "Apache-2.0"
 BUILD_TIMEOUT_S = 900.0
 LOOKUP_TIMEOUT_S = 120.0
-
-# The lookups anyone may run: they only read the map. (words, usage, what it gives)
-LOOKUPS: dict[str, tuple[int, str, str]] = {
-    "def": (1, "<Name>", "where a class or function is defined (file:line)"),
-    "callers": (1, "<Name>", "every place that calls it"),
-    "callees": (1, "<Name>", "what it calls"),
-    "tests": (1, "<Name>", "the tests that exercise it"),
-    "importers": (1, "<file>", "the files that import a file or module"),
-    "outline": (1, "<file>", "a file's classes and functions, with line numbers"),
-    "chain": (2, "<from> <to>", "the call path from one function to another"),
-    "path": (2, "<from> <to>", "how two things connect"),
-    "explain": (1, "<Name>", "one thing and what it touches"),
-    "affected": (1, "<Name>", "what a change to it can break"),
-    "query": (1, '"<question>"', "the code around a question in plain words (a bigger answer)"),
-}
-# Lookups that take --depth, and the one that takes --budget (Graphify's token cap).
-DEPTH = frozenset({"callers", "affected", "query"})
-BUDGET = frozenset({"query"})
 
 ROLES = ("planner", "implementer", "qa")  # the agents that read code
 ROLE_TIP = {
@@ -120,8 +103,7 @@ def install(runner: Runner | None = None) -> tuple[bool, str]:
         )
     out = (runner or proc.run)(argv, timeout=BUILD_TIMEOUT_S)
     if not out.ok:
-        tail = (out.stderr or out.stdout).strip().splitlines()[-3:]
-        return False, "the install failed: " + (" ".join(tail) or "no output")
+        return False, f"the install failed: {out.reason(3)}"
     if executable() is None:
         return False, (
             "it is installed, but `graphify` is not on your PATH yet "
@@ -168,8 +150,7 @@ def _built(root: Path, out: proc.Result, done: str) -> Built:
     if out.timed_out:
         return Built(False, "Graphify took too long", out.duration_s)
     if not out.ok or not graph_file(root).exists():
-        tail = (out.stderr or out.stdout).strip().splitlines()[-2:]
-        return Built(False, "Graphify failed: " + (" ".join(tail) or "no output"), out.duration_s)
+        return Built(False, f"Graphify failed: {out.reason(2)}", out.duration_s)
     found = stats(root)
     size = f"{found.nodes} symbols, {found.links} links" if found else "done"
     return Built(True, f"{done}: {size} ({out.duration_s:.0f}s)", out.duration_s)
@@ -277,7 +258,7 @@ def role_note(root: Path, role: str, *, fresh: bool = True) -> str:
     )
 
 
-def rules_note(root: Path, cfg: dict[str, Any]) -> str:
+def rules_note(cfg: dict[str, Any]) -> str:
     """A line for the Lead's instructions, when the map is on."""
     if not enabled(cfg):
         return ""

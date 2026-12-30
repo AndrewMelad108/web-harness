@@ -20,7 +20,8 @@ folder with `cd`.
 | Read `src/features/orders/OrderList.tsx` | allow |
 | Read `.env`, `.npmrc`, a private key, `~/.ssh/*`, your browser's own profile | deny |
 | Edit a generated file (`dist/`, `.next/`, `node_modules/`), the guard's own files | deny |
-| Edit a protected file (`tsconfig.json`, `next.config.*`, `settings.py`, a Dockerfile, CI) | ask |
+| Search or pack a folder with a secret in it (`grep -r KEY .`, `tar czf a.tgz .`), `echo $API_KEY` | deny, and the answer says how to leave the file out |
+| Edit a protected file (`tsconfig.json`, `next.config.*`, `settings.py`, a Dockerfile, CI, git hooks) | ask |
 | `npm test`, `pytest`, `npx tsc --noEmit`, `git diff`, `ls` | allow |
 | `git commit`, `git push`, `git reset --hard`, `git clean` | ask or deny |
 | `vercel`, `wrangler deploy`, `firebase deploy`, `terraform apply`, `kubectl`, `npm publish` | ask |
@@ -31,7 +32,9 @@ folder with `cd`.
 | `playwright test --headed`, `cypress open`, an MCP tool that opens a page | ask |
 | Any action in your own browser (Claude in Chrome, the desktop app's browser): open, click, type, run a script | ask |
 | A click or a screenshot by the tester agent in a browser test you asked for | allow |
-| `sudo`, reading the keychain, printing the whole environment | deny |
+| `rsync --delete`, `rclone sync`, `pkill`, `systemctl stop`, `crontab`, `nc`, `mail` | ask |
+| `bash x.sh`, `make x`, `npm run x`, `python3 -c "..."` | what the script or the code runs decides |
+| `sudo`, `mkfs`, `parted`, reading the keychain, printing the whole environment | deny |
 | `web-harness approve`, `web-harness setup` by an agent | deny |
 | `web-harness map callers OrderList` (a code map lookup, by any agent) | allow |
 | `web-harness test-accounts add` by an agent (the password is typed by you) | deny |
@@ -43,6 +46,19 @@ folder with `cd`.
 Team agents (Planner, Implementer, QA, and the browser tester) cannot run
 `web-harness`, except its code map lookups, and cannot read the task files of the role
 that reviews them.
+
+### Scripts count as the commands in them
+
+A command can stand in a file. So the guard reads the shell scripts, the makefile's recipes and
+the package.json scripts that a command starts, and the scripts that those start, and judges each
+command in them by the same rules. It does the same with commands that Python, Node, Perl, Ruby
+or PHP code starts (`os.system`, `subprocess`, `execSync`), on the command line or in a file. What
+a code file does asks you at most, because a test may use git in a folder of its own.
+
+The files that a script touches are judged more loosely than an agent's own: a build script may
+write to `dist`, and a start script may load `.env`. Showing a secret asks you, and the guard's
+own files stay closed. If you approve a script and it changes before it runs, the approval no
+longer counts.
 
 ### How "ask" reaches you
 
@@ -90,8 +106,37 @@ agent's answer does not match its JSON schema, the step fails rather than guessi
 
 The test-tampering detector reads every diff. Deleting a test file, removing assertions,
 adding `.skip`, `.only` or `@pytest.mark.skip`, making an assertion always true, suppressing
-lint or type errors, or re-recording a snapshot is flagged. Critical findings fail the gate
+lint or type errors, or re-recording a snapshot is flagged. So is a git hook (Husky, Lefthook,
+pre-commit) that loses a check or no longer stops when one fails. Critical findings fail the gate
 until they are fixed or you waive them with a reason.
+
+## Invented packages and hidden text
+
+Agents invent package names, and people publish harmful packages under the names they invent.
+Installing asks you, and an import that neither `package.json` nor the lock file knows fails the
+gate. web-harness does not look the name up: that would tell a server about your project. To
+refuse packages published in the last days too, set your package manager's own minimum release
+age.
+
+Text can hold characters that an agent reads and you do not see. They fail the gate in code and in
+the files that agents follow (`AGENTS.md`, `CLAUDE.md`, `.claude/`, Cursor and Copilot rules), and
+so does a line there that tells agents to keep something from you. `web-harness doctor` checks the
+files a project already has, for example after you clone it.
+
+## What agents may do, and who may use your CI
+
+A line in a settings file can undo much of this page, for the whole team, and few people read
+it in a review. These changes are flagged:
+
+- **Agents' settings** (`.claude/settings.json`, `.codex/config.toml`, `.mcp.json`, Cursor and
+  VS Code): a new `allow` rule, a removed `deny` or `ask` rule, a mode that asks less, a new
+  hook or MCP server, hooks switched off, messages sent to another address. Running anything
+  without asking, and removing a `deny` rule, fail the gate.
+- **GitHub workflows**: code from a stranger's pull request that runs with your secrets
+  (`pull_request_target` with their checkout), and a title, comment or branch name put inside a
+  script, fail the gate. `permissions: write-all` and an action used from `@main` are warnings.
+- **Install scripts**: a new `preinstall`, `postinstall` or `prepare` that does something
+  unusual is a warning.
 
 ## Your git history is yours
 
@@ -215,7 +260,10 @@ Known gaps:
   when agy last ran the guard.
 - The guard judges a command before it runs. A write to a file whose name is only known later
   asks you, but a read does not (`cat $(git ls-files)`, `while read f; do cat $f; done`), or
-  everyday commands would ask all the time. A script file that a command starts is not read.
+  everyday commands would ask all the time.
+- The guard reads the scripts in your project and in the temp folder, up to 100 KB each. It does
+  not see a command that a script puts together while it runs (`$TOOL push`, a list built in
+  Python), a script whose name is only known then, or what a program from `node_modules` does.
 - The checks run your project's own code: its tests, its build script and its dev server run
   with your user's permissions, as they do when you run them. The
   [test strength](test-strength.md) check also runs the tests on deliberately wrong code, in

@@ -4,17 +4,16 @@ the servers do not have yet, redirects, search engines, CI and deployment files.
 
 from __future__ import annotations
 
-import json
 import re
 
-from .base import DiffContext, FileChange, Finding, Severity
+from ..platforms.js.project import LOCK_NAMES
+from .base import JS, DiffContext, FileChange, Finding, Severity, json_object
 from .facts import facts
 from .tampering import is_test
 
 NAME = "release-impact"
 DEP_GROUPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
-JS_LOCKS = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
-JS_LOCKS |= {"npm-shrinkwrap.json"}
+JS_LOCKS = frozenset(LOCK_NAMES)
 PY_LOCKS = {"poetry.lock": "[tool.poetry", "uv.lock": "[project]", "Pipfile.lock": "[packages]"}
 REQUIREMENT = re.compile(r"^\s*([A-Za-z][\w.-]*)(?:\[[\w,-]+\])?\s*(?:[=<>~!]=?|@|;|$)")
 ENV_READS = (
@@ -60,6 +59,13 @@ WATCHED = (
         "Check that visitors get the new version.",
     ),
 )
+INSTALL_SCRIPTS = ("preinstall", "install", "postinstall", "prepare")
+# What projects usually do there: git hooks, generated clients, patches.
+USUAL_SCRIPT = re.compile(
+    r"^(?:(?:npx |pnpm (?:exec )?|yarn )?(?:husky(?: install)?|lefthook install|simple-git-hooks|"
+    r"patch-package|prisma generate|nuxt(?:i)? prepare|svelte-kit sync|only-allow \w+|"
+    r"electron-builder install-app-deps)(?:\s*(?:&&|\|\|\s*(?:true|echo ''|echo \"\"))\s*|$))+$"
+)
 NOINDEX = re.compile(r"noindex|index\s*:\s*false|Disallow:\s*/\s*$")
 
 
@@ -68,14 +74,6 @@ def _finding(
     severity: Severity = Severity.WARNING,
 ) -> Finding:  # fmt: skip
     return Finding(NAME, severity, path, message, line=line, hint=hint, escalate=True)
-
-
-def _json(text: str | None) -> dict:
-    try:
-        data = json.loads(text or "{}")
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _deps(data: dict) -> dict[str, str]:
@@ -91,7 +89,7 @@ def _line_of(change: FileChange, needle: str) -> int | None:
 
 
 def _package_json(ctx: DiffContext, change: FileChange) -> list[Finding]:
-    old, new = _json(change.old_text), _json(change.new_text)
+    old, new = json_object(change.old_text), json_object(change.new_text)
     before, after = _deps(old), _deps(new)
     findings = [
         _finding(
@@ -123,6 +121,18 @@ def _package_json(ctx: DiffContext, change: FileChange) -> list[Finding]:
                     f"The dependencies changed, but {locks[0]} did not.",
                     hint="Install with the project's package manager, so the CI can install too.",
                     severity=Severity.CRITICAL,
+                )
+            )
+    scripts = [d.get("scripts") if isinstance(d.get("scripts"), dict) else {} for d in (old, new)]
+    for name in INSTALL_SCRIPTS:
+        script = scripts[1].get(name)
+        if script and script != scripts[0].get(name) and not USUAL_SCRIPT.match(str(script)):
+            findings.append(
+                _finding(
+                    change.path,
+                    f"`{name}` runs by itself on every computer that installs: {script}",
+                    _line_of(change, f'"{name}"'),
+                    "Harmful packages start this way. Check what it runs.",
                 )
             )
     for key, label in (("engines", "Node version"), ("browserslist", "supported browsers")):
@@ -185,17 +195,7 @@ def _env(ctx: DiffContext) -> list[Finding]:
     for change in ctx.changes:
         if change.status == "D" or change.binary or is_test(change.path):
             continue
-        if change.suffix not in (
-            ".ts",
-            ".tsx",
-            ".js",
-            ".jsx",
-            ".mjs",
-            ".py",
-            ".vue",
-            ".svelte",
-            ".astro",
-        ):
+        if change.suffix not in (*JS, ".py"):
             continue
         old = change.old_text or ""
         for number, text in change.added:

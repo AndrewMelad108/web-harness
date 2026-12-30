@@ -23,6 +23,7 @@ LOCKS = (
     ("package-lock.json", "npm"),
     ("npm-shrinkwrap.json", "npm"),
 )
+LOCK_NAMES = tuple(lock for lock, _ in LOCKS)
 INSTALL = {"npm": "npm ci", "yarn": "yarn install", "pnpm": "pnpm install", "bun": "bun install"}
 ADD = {"npm": "npm install", "yarn": "yarn add", "pnpm": "pnpm add", "bun": "bun add"}
 TSCONFIG = "tsconfig.json"
@@ -115,7 +116,11 @@ MAX_DEPTH = 4
 
 def read_json(path: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(strip_comments(path.read_text(encoding="utf-8", errors="replace")))
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = json.loads(strip_comments(text))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -337,8 +342,9 @@ def _manifests(root: Path) -> list[Path]:
     """package.json files from the root down, never inside dependencies or build output."""
     skip = _ignored_dirs() | {"fixtures", "__fixtures__", "templates", "examples"}
     found: list[Path] = []
+    start = len(str(root).rstrip(os.sep))
     for folder, dirs, files in os.walk(root):
-        depth = len(Path(folder).relative_to(root).parts)
+        depth = folder[start:].rstrip(os.sep).count(os.sep)
         dirs[:] = (
             sorted(d for d in dirs if d not in skip and not d.startswith("."))
             if depth < MAX_DEPTH

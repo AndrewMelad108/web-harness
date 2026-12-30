@@ -151,6 +151,10 @@ class Task:
 
     # ---- serialisation -------------------------------------------------------------
 
+    @property
+    def changes_code(self) -> bool:
+        return self.type not in (TaskType.REVIEW, TaskType.QUESTION)
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -232,10 +236,7 @@ def check_transition(task: Task, target: State, limits: Limits, *, tree: str | N
             raise TaskError("Only a review task starts with QA.")
         if target == State.IMPLEMENTING and not small and "planner" not in task.ablated:
             raise TaskError(f"A size {task.size} task needs an approved plan first.")
-        if task.type in (TaskType.REVIEW, TaskType.QUESTION) and target in (
-            State.PLANNING,
-            State.IMPLEMENTING,
-        ):
+        if not task.changes_code and target in (State.PLANNING, State.IMPLEMENTING):
             raise TaskError(f"A {task.type} task does not change code.")
     if target == State.AWAITING_ANSWERS and (
         task.counters["question_rounds"] >= limits.question_rounds
@@ -246,7 +247,7 @@ def check_transition(task: Task, target: State, limits: Limits, *, tree: str | N
         )
     if target == State.APPROVED:
         _check_receipt(task, "plan_check", None, frozenset({"PASS"}))
-    if target == State.BROWSER_TEST and task.type in (TaskType.REVIEW, TaskType.QUESTION):
+    if target == State.BROWSER_TEST and not task.changes_code:
         raise TaskError(f"A {task.type} task has no app change to try in a browser.")
     fixing_build = current == State.CHECKING and target == State.IMPLEMENTING
     if fixing_build and task.counters["build_fix_attempts"] >= limits.build_fix_attempts:

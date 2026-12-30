@@ -378,6 +378,11 @@ class OfficeTests(TempHomeTestCase):
         )
         self.assertFalse(chat.stream_text('{"type":"tool_result","text":"private"}'))
 
+    def test_no_chat_without_the_team(self):
+        self.h.cfg["team"] = {"enabled": False}
+        with self.assertRaisesRegex(ValueError, "team.enabled true"):
+            chat.Chat(self.paths.dir).start(self.h, "Hello")
+
     def test_lead_subprocess(self):
         real = chat.subprocess.Popen
         calls = []

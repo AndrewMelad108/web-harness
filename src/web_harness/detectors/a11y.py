@@ -7,11 +7,10 @@ from __future__ import annotations
 
 import re
 
-from .base import DiffContext, FileChange, Finding, Severity
+from .base import MARKUP, DiffContext, FileChange, Finding, Severity
 from .tampering import is_test
 
 NAME = "accessibility"
-MARKUP = (".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html")
 TAG = re.compile(
     r"<(?P<name>img|Image|NuxtImg|div|span|li|td|p|html|iframe|a|button|video)\b"
     r"(?P<attrs>(?:[^<>\"'{}]|\"[^\"]*\"|'[^']*'|"
@@ -63,8 +62,10 @@ def _tags(change: FileChange) -> list[Finding]:
     text = change.new_text or ""
     added = {number for number, _ in change.added}
     findings = []
+    line, at = 1, 0
     for match in TAG.finditer(text):
-        line = text.count("\n", 0, match.start()) + 1
+        line += text.count("\n", at, match.start())
+        at = match.start()
         if line not in added:
             continue
         message, hint = _problem(

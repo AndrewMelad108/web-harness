@@ -1,6 +1,7 @@
 """Smoke launch: after the checks, start the app, open its pages in a private browser and
 look for what is plainly broken: an error page, a blank page, an uncaught error, a
-hydration mismatch. Wide content on a phone and accessibility problems are only noted."""
+hydration mismatch. Wide content on a phone, a page that jumps while it loads and
+accessibility problems are only noted."""
 
 from __future__ import annotations
 
@@ -23,6 +24,25 @@ BLANK = """(() => {
   return !seen && !body.innerText.trim();
 })()"""
 WIDE = "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+# How far the page jumps while it loads (CLS): the worst burst of shifts, as web.dev counts
+# it, and the element that moved the most.
+SHIFT = """new Promise(done => {
+  let worst = 0, sum = 0, first = 0, last = 0, most = 0, what = '';
+  const read = list => { for (const e of list.getEntries()) {
+    if (e.hadRecentInput) continue;
+    if (!sum || e.startTime - last > 1000 || e.startTime - first > 5000) {
+      sum = 0; first = e.startTime; }
+    sum += e.value; last = e.startTime; worst = Math.max(worst, sum);
+    const node = e.sources?.[0]?.node;
+    if (e.value > most && node) { most = e.value;
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      what = el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') : ''; }
+  } };
+  try { new PerformanceObserver(read).observe({type: 'layout-shift', buffered: true}); }
+  catch { done([0, '']); }
+  setTimeout(() => done([worst, what]), 200);
+})"""
+BIG_SHIFT = 0.25  # web.dev calls more than this poor
 AXE = """axe.run(document, {resultTypes: ['violations']}).then(r => r.violations
   .filter(v => ['serious', 'critical'].includes(v.impact))
   .map(v => [v.id, v.help, v.nodes.length]))"""
@@ -71,6 +91,10 @@ def look(
             time.sleep(2)  # a slow first render is not a blank page
             if page.evaluate(BLANK):
                 crashes.append(Crash("blank page", "nothing is on the page", shown))
+        shift, moved = page.evaluate(SHIFT, 10, wait=True) or (0, "")
+        if shift > BIG_SHIFT:
+            where = f", mostly <{moved}>" if moved else ""
+            notes.append(f"{shown}: the page jumps while it loads (CLS {shift:.2f}{where}).")
         picture = page.screenshot()
         if accessibility:
             notes += [f"{shown}: {line}" for line in _axe(page, root)]

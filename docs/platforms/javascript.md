@@ -77,10 +77,30 @@ They read the lines a change adds, for zero tokens:
 - **Web security**: raw HTML (`dangerouslySetInnerHTML`, `v-html`, `{@html}`, `innerHTML`),
   Angular's `bypassSecurityTrust…`, `eval`, SQL and shell commands built from values, login
   tokens in `localStorage` or React Native's `AsyncStorage`, `postMessage` to any site, open
-  redirects, CORS `*`, weak cookies and content policies, TLS checks turned off.
+  redirects, a file path or an address taken from the request, tokens made with `Math.random`,
+  a login token accepted without a signature, objects merged key by key (`__proto__`), CORS
+  `*`, weak cookies and content policies, TLS checks turned off.
 - **Data**: a Prisma, Drizzle or TypeORM schema change without its migration, a migration
   that drops data, a changed key in `localStorage`.
-- **Release**: new packages, dependencies changed without the lock file, a new environment
+- **Endpoints**: `userId` taken from the request and compared with nothing, a whole body that is
+  saved (`data: req.body`), a webhook without a signature check, `err` or its stack in the
+  answer, a login without a rate limit (a hint).
+- **Removed protection**: a check of the user, of the input or of a signature, a rate limit, or a
+  `try` that is gone while its code is still there. A check that moved, in any file, is fine.
+- **Still used**: a deleted file or export that something imports, a script or an environment
+  variable that the documents or the CI still name.
+- **Hidden failures**: a request whose `catch` gives back `[]`, `{}` or `null`. A default for
+  `JSON.parse` or `res.json()` is fine.
+- **Async**: `forEach(async ...)`, `filter(async ...)`, `new Promise(async ...)`, and a listener,
+  `setInterval` or `WebSocket` in a component that nothing stops.
+- **Generated files**: an edit in a file whose first lines say that a program writes it.
+- **Unfinished work**: a comment where the rest of the code was, `debugger`, "not implemented",
+  made-up data "for now", filler text and placeholder pictures.
+- **Unknown packages**: an import that is not in `package.json`. It is critical when the lock
+  file does not know it either: the name may be invented.
+- **Repeated code**: a new block of ten or more lines that another file already has.
+- **Release**: new packages, a script that runs by itself while packages install
+  (`postinstall`, `prepare`...), dependencies changed without the lock file, a new environment
   variable your servers do not have yet, middleware, redirects, service workers, supported
   browsers and Node versions.
 - **Accessibility**: a clickable `<div>`, an image without `alt`, a button or a field with

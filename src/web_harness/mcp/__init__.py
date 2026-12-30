@@ -18,12 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, jsonfile
 from ..config import toml_io
 from ..core import snapshot
-from ..paths import ProjectPaths
-from . import connections
-from .catalog import (
+from ..mcp_catalog import (
     BY_NAME,
     DEFAULT_PORT,
     HARNESS,
@@ -34,6 +32,8 @@ from .catalog import (
     find,
     for_platforms,
 )
+from ..paths import ProjectPaths
+from . import connections
 
 __all__ = [
     "BY_NAME",
@@ -117,11 +117,7 @@ def _state_path(root: Path) -> Path:
 
 
 def _state(root: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(_state_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return jsonfile.read_object(_state_path(root))
 
 
 def managed(root: Path) -> dict[str, dict[str, Any]]:
@@ -583,12 +579,7 @@ def doctor_lines(
                 "Open codex in this project once and choose to trust it",
             )
         )
-    have = {n for cli in providers if cli in FILES for n in servers_in(root, cli)}
-    offered = [
-        s.name
-        for s in for_platforms(platforms)
-        if s.tier == "core" and _same_server(s, list(have)) is None and not missing_needs(s)
-    ]
+    offered = [s.name for s in recommended(root, platforms, providers)]
     if offered:
         lines.append((None, f"recommended, not added: {', '.join(offered)}", "web-harness mcp add"))
     return lines

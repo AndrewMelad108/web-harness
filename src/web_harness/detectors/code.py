@@ -8,7 +8,7 @@ import re
 
 from ..guard.globs import matches
 from ..redact import looks_like_secret
-from .base import DiffContext, FileChange, Finding, Severity
+from .base import MARKUP, DiffContext, FileChange, Finding, Severity
 from .facts import facts
 from .tampering import is_test
 
@@ -26,7 +26,6 @@ THEME_FILES = (
     "**/colors.*",
     "**/*.stories.*",
 )
-MARKUP = (".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html")
 STYLES = (".css", ".scss", ".sass", ".less")
 TAG_TEXT = re.compile(r">\s*([A-Za-z][A-Za-z ,.!?'’-]{2,}?)\s*</[A-Za-z]")
 TAG_ATTRIBUTE = re.compile(

@@ -31,21 +31,20 @@ from typing import Any
 
 from ... import proc
 from ...config.schema import DEFAULT_DONE
-from ...core.locks import file_lock
 from ...detectors.base import DiffContext, FileChange, Finding, Severity
-from ...paths import global_state_dir
-from ..common import Paths, added_lines, is_added, last_line, overall, plain, safe, tail
+from ...detectors.facts import facts
+from ..common import Paths, added_lines, build_lock, is_added, last_line, overall, plain, safe, tail
 from ..quiet import ENV
 from ..results import CheckResult, Problem
 from . import build
-from .graph import COMPONENTS, SCRIPTS, SUFFIXES, ImportGraph
+from .graph import SUFFIXES, ImportGraph
 from .project import (
     BIOME_CONFIGS,
     BUILD_CONFIGS,
     ESLINT_CONFIGS,
     INSTALL,
     JEST_CONFIGS,
-    LOCKS,
+    LOCK_NAMES,
     PRETTIER_CONFIGS,
     STYLELINT_CONFIGS,
     TSCONFIG,
@@ -65,7 +64,6 @@ from .project import (
 NAME = "JavaScript"
 STYLES = (".css", ".scss", ".sass", ".less")
 FORMATTED = (*SUFFIXES, *STYLES, ".html", ".json", ".md", ".mdx", ".yml", ".yaml", ".graphql")
-LOCK_NAMES = tuple(lock for lock, _ in LOCKS)
 SETUP_NAMES = {"package.json", *LOCK_NAMES, *BUILD_CONFIGS, *JEST_CONFIGS, *VITEST_CONFIGS}
 STYLE_SETUP = {*ESLINT_CONFIGS, *BIOME_CONFIGS, *PRETTIER_CONFIGS, *STYLELINT_CONFIGS}
 TEST_FILE = re.compile(r"(?:^|/)__tests__/|\.(?:test|spec|e2e|cy)\.[cm]?[jt]sx?$|(?:^|/)e2e/")
@@ -370,8 +368,8 @@ def _prepare(package: JsPackage, timeout_s: float) -> None:
         proc.run([*_node(script), *args], cwd=package.dir, env=CI_ENV, timeout=timeout_s)
 
 
-def _type_runs(package: JsPackage, script: Path, command: str, temp: Path) -> list[list[str]]:
-    """The commands to run; the second form of a run is used when the first is refused."""
+def _type_runs(package: JsPackage, script: Path, command: str) -> list[list[str]]:
+    """The commands to run, one for each tsconfig."""
     if command == "svelte-check":
         config = ["--tsconfig", f"./{TSCONFIG}"] if package.typescript else ["--no-tsconfig"]
         return [[*_node(script), "--output", "machine", "--threshold", "error", *config]]
@@ -402,22 +400,24 @@ def typecheck(
     located: list[Problem] = []
     general: list[str] = []
     notes: list[str] = []
+
+    def run(argv: list[str]) -> tuple[proc.Result, str]:
+        out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
+        return out, out.stdout + "\n" + out.stderr
+
     with tempfile.TemporaryDirectory(prefix="wh-types-") as folder:
-        for argv in _type_runs(package, script, command, Path(folder)):
-            out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
-            text = out.stdout + "\n" + out.stderr
+        for argv in _type_runs(package, script, command):
+            out, text = run(argv)
             if "TS6379" in text:  # a composite project cannot turn incremental off
                 info = str(Path(folder) / "tsbuildinfo")
                 argv = [*argv[:-2], "--tsBuildInfoFile", info]
-                out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
-                text = out.stdout + "\n" + out.stderr
+                out, text = run(argv)
             old = DEPRECATED.search(text)
             if old and command == "tsc" and "typescript" not in package.deps:
                 # The project never type checks itself: an old option is not its error, and
                 # with it tsc stops before it reads the code.
                 argv = [*argv, "--ignoreDeprecations", old["version"]]
-                out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s)
-                text = out.stdout + "\n" + out.stderr
+                out, text = run(argv)
             if out.timed_out:
                 minutes = f"{timeout_s // 60:.0f}"
                 return [
@@ -741,9 +741,7 @@ def _keeps_formatted(tool_: Formatter, package: JsPackage, ctx: DiffContext) -> 
     return not different and not why
 
 
-def formatting(
-    item: PackagePlan, ctx: DiffContext, paths: Paths
-) -> tuple[list[Problem], list[str]]:
+def formatting(item: PackagePlan, ctx: DiffContext) -> tuple[list[Problem], list[str]]:
     tool_ = formatter(item.package)
     if tool_ is None:
         return [], []
@@ -789,7 +787,6 @@ class TestRun:
 
     problems: list[Problem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    tail: str = ""
     timed_out: bool = False
 
 
@@ -882,7 +879,6 @@ def run_tests(item: PackagePlan, manager: str, paths: Paths, timeout_s: float) -
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             report = None
-    run.tail = tail(out)
     if out.timed_out:
         run.timed_out = True
         minutes = f"{timeout_s // 60:.0f}"
@@ -924,7 +920,6 @@ def _run_script_tests(item: PackagePlan, manager: str, timeout_s: float) -> Test
             return run
         argv = [command, "run", "test"]
     out = proc.run(argv, cwd=package.dir, env=CI_ENV, timeout=timeout_s, tree=True)
-    run.tail = tail(out)
     if out.timed_out:
         run.timed_out = True
         minutes = f"{timeout_s // 60:.0f}"
@@ -978,8 +973,8 @@ def run_checks(
     start = time.monotonic()
     notes: list[str] = []
 
-    def result(status: str, problems: list[Problem], output: str = "") -> CheckResult:
-        return CheckResult(status, plan, problems, time.monotonic() - start, output, notes)
+    def result(status: str, problems: list[Problem]) -> CheckResult:
+        return CheckResult(status, plan, problems, time.monotonic() - start, notes)
 
     if not plan.tasks:
         return CheckResult("SKIPPED", plan, [], 0.0)
@@ -1023,7 +1018,7 @@ def run_checks(
             eslint(item, plan, added, paths) if item.lint else ([], []),
             biome_lint(item, plan, added, paths) if item.lint or item.styles else ([], []),
             stylelint(item, added, paths) if item.styles else ([], []),
-            formatting(item, ctx, paths) if item.format else ([], []),
+            formatting(item, ctx) if item.format else ([], []),
         ):
             problems += found
             notes += more
@@ -1032,14 +1027,12 @@ def run_checks(
             notes.append("Tests and builds did not run: fix the errors above first.")
         return result("FAIL", problems + absent)
     timed_out = False
-    output = ""
     for item in plan.packages:
         if item.tests is not None:
             run = run_tests(item, project.manager, paths, timeout_s)
             problems += run.problems
             notes += run.notes
             timed_out = timed_out or run.timed_out
-            output = run.tail if run.problems else output
     if not problems:
         budget = int((cfg or {}).get("web", {}).get("bundle_budget_kb") or 0)
         for item in plan.packages:
@@ -1047,11 +1040,10 @@ def run_checks(
                 built = build.run(item.package, project.manager, paths, timeout_s, budget)
                 problems += built.problems
                 notes += built.notes
-                output = built.tail or output
         problems += run_extra(project.root, plan.extra, timeout_s)
     elif plan.extra or any(p.build for p in plan.packages):
         notes.append("The build and your own checks did not run: fix the problems above first.")
-    return result(overall(problems + absent, timed_out), problems + absent, output)
+    return result(overall(problems + absent, timed_out), problems + absent)
 
 
 def check(
@@ -1073,8 +1065,7 @@ def check(
         return CheckResult("SKIPPED", plan, [], 0.0, notes=[NO_NODE])
     if node() is None:
         return CheckResult("ENVIRONMENT", plan, [Problem("environment", NO_NODE)], 0.0)
-    lock = global_state_dir() / "locks" / "build.lock"
-    with file_lock(lock, f"JavaScript checks in {root.name}", timeout_s=wait_for_lock_s, poll_s=2):
+    with build_lock(f"JavaScript checks in {root.name}", wait_for_lock_s):
         return run_checks(project, plan, ctx, cfg, timeout_s=timeout_s)
 
 
@@ -1103,13 +1094,6 @@ def _keys(text: str | None) -> set[str]:
     return found
 
 
-def _text_at_head(ctx: DiffContext, path: str) -> str:
-    for change in ctx.changes:
-        if change.path == path:
-            return change.new_text or ""
-    return ctx.base_text(path) or ""
-
-
 def translations_parity(ctx: DiffContext) -> list[Finding]:
     """New strings in the English translation file must be in every other language's."""
     deleted = {c.path for c in ctx.changes if c.status == "D"}
@@ -1127,7 +1111,7 @@ def translations_parity(ctx: DiffContext) -> list[Finding]:
         for other in files:
             if other in english:
                 continue
-            present_keys = _keys(_text_at_head(ctx, other))
+            present_keys = _keys(facts(ctx).text(other))
             missing = [key for key in added if key not in present_keys]
             if missing:
                 findings.append(
@@ -1142,4 +1126,4 @@ def translations_parity(ctx: DiffContext) -> list[Finding]:
     return findings
 
 
-__all__ = ["COMPONENTS", "SCRIPTS", "check", "plan_checks", "run_checks", "translations_parity"]
+__all__ = ["check", "plan_checks", "run_checks", "translations_parity"]

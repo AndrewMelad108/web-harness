@@ -155,7 +155,6 @@ class _WindowsStore:
 
     TYPE_GENERIC = 1
     PERSIST_LOCAL_MACHINE = 2
-    NOT_FOUND = 1168
 
     def __init__(self) -> None:
         import ctypes

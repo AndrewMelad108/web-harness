@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..platforms.detect import PLATFORMS, UI_PLATFORMS
 from ..sources import Sources
 
 
@@ -92,8 +93,8 @@ ANTHROPIC = Source(
 )
 
 REVIEW = ("planner", "qa")
-EVERY_PLATFORM = ("next", "react", "vue", "svelte", "angular", "node", "python", "web")
-UI = ("next", "react", "vue", "svelte", "angular", "web")
+EVERY_PLATFORM = PLATFORMS
+UI = tuple(p for p in PLATFORMS if p in UI_PLATFORMS)
 LEAD = ("lead",)  # the Lead's own chat with you, not the team's work
 
 SKILLS: tuple[Skill, ...] = (

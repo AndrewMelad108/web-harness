@@ -27,7 +27,7 @@ from ..detectors import Finding, Severity, run_all
 from ..detectors.base import DiffContext, build_context
 from ..guard.globs import matches
 from ..paths import ProjectPaths, find_project_root
-from ..platforms import quiet, strength
+from ..platforms import quiet, red_first, strength
 from ..platforms.browser import app as browser_app
 from ..platforms.browser import e2e, stage
 from ..platforms.browser.cdp import CdpError
@@ -50,6 +50,7 @@ from ..sources import short_list
 from . import (
     board,
     browser_session,
+    change_map,
     evidence,
     lead_usage,
     lessons,
@@ -79,22 +80,6 @@ from .tasks import (
 
 MAX_DIFF_CHARS = 120_000
 COMPACT_DIFF_CHARS = 50_000
-LOCKFILE_GLOBS = (
-    "**/package-lock.json",
-    "package-lock.json",
-    "**/Cargo.lock",
-    "Cargo.lock",
-    "**/yarn.lock",
-    "yarn.lock",
-    "**/pnpm-lock.yaml",
-    "pnpm-lock.yaml",
-    "**/bun.lock",
-    "bun.lock",
-    "**/uv.lock",
-    "uv.lock",
-    "**/poetry.lock",
-    "poetry.lock",
-)
 EXTERNAL_HINTS = ("http://", "https://", "figma", "notion", "sentry", "linear", "jira", "zoho")
 THOROUGH_HINTS = (
     "migration",
@@ -359,9 +344,16 @@ class Harness:
     def architecture(self) -> str:
         return architecture.rules_text(self.cfg, self.platforms())
 
+    def has_code_map(self) -> bool:
+        return (
+            not self.off("code_map")
+            and codemap.enabled(self.cfg)
+            and codemap.executable() is not None
+        )
+
     def code_map(self, role: str) -> str:
         """Bring the code map up to date (no tokens), then its part of the role's prompt."""
-        if self.off("code_map") or not codemap.enabled(self.cfg) or codemap.executable() is None:
+        if not self.has_code_map():
             return ""
         fresh = codemap.refresh(self.root, self.cfg, self.log)
         return codemap.role_note(self.root, role, fresh=fresh)
@@ -385,8 +377,6 @@ class Harness:
         return "qa" in task.ablated or lean_review(task)
 
     def _disable_mcp(self, role: str, task: Task) -> bool:
-        if role == browser_session.ROLE:
-            return False
         if role in ("implementer", "qa"):
             return True
         if role == "planner":
@@ -416,13 +406,15 @@ class Harness:
         if not self.paths.understanding.exists():
             return "(not scanned yet; read the code)"
         if limit is None:
-            has_map = (
-                not self.off("code_map")
-                and codemap.enabled(self.cfg)
-                and codemap.executable() is not None
-            )
-            limit = 2500 if (has_map and self.efficiency_mode() != "thorough") else 6000
+            short = self.has_code_map() and self.efficiency_mode() != "thorough"
+            limit = 2500 if short else 6000
         return self.paths.understanding.read_text(encoding="utf-8")[:limit]
+
+    def add_answer(self, task: Task, title: str, text: str) -> None:
+        """What the user said, for the next agent."""
+        entry = f"{title}:\n{text.strip()}\n\n"
+        before = self.read_text(task, "answers.md")
+        (self.folder(task) / "answers.md").write_text(before + entry, encoding="utf-8")
 
     def budget_left(self, task: Task) -> int | None:
         """Remaining token budget, or None when token budget enforcement is off."""
@@ -493,13 +485,9 @@ class Harness:
                     "WEB_HARNESS_ROLE": role,
                     "WEB_HARNESS_TASK": task.id,
                 },
-                allowed_tools=()
-                if disable_mcp
-                else (
-                    tuple(mcp.claude_agent_tools(self.root, write, tester=tester))
-                    if provider == "claude"
-                    else ()
-                ),
+                allowed_tools=tuple(mcp.claude_agent_tools(self.root, write, tester=tester))
+                if provider == "claude" and not disable_mcp
+                else (),
                 disable_mcp=disable_mcp,
                 effort=effort,
                 profile=profile_id,
@@ -558,16 +546,12 @@ def start_task(
     snapshot.ensure_excluded(h.root)
     head = snapshot.head(h.root)
     tree = snapshot.write_tree(h.root)
-    head_tree = (
-        snapshot.git(h.root, "rev-parse", f"{head}^{{tree}}").stdout.strip()
-        if head
-        else snapshot.EMPTY_TREE
-    )
+    head_tree = snapshot.tree_of(h.root, head)
     dirty = [c.path for c in snapshot.changed_files(h.root, head_tree, tree)]
     if dirty and task_type != TaskType.REVIEW and on_dirty != "continue":
         if on_dirty == "abort":
             return StepResult(False, "Stopped. Nothing was started.")
-        listed = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
+        listed = short_list(dirty, 5)
         return StepResult(
             False,
             f"You have uncommitted changes in {len(dirty)} file(s): {listed}.\n"
@@ -737,9 +721,7 @@ def answer(h: Harness, text: str) -> StepResult:
     task = h.store.require_active()
     if task.state != State.AWAITING_ANSWERS:
         return StepResult(False, f"Task {task.id} is {task.state}, not waiting for answers.")
-    previous = h.read_text(task, "answers.md")
-    entry = f"Round {task.counters['question_rounds']} answers:\n{text.strip()}\n"
-    (h.folder(task) / "answers.md").write_text(previous + entry + "\n", encoding="utf-8")
+    h.add_answer(task, f"Round {task.counters['question_rounds']} answers", text)
     task.record_decision("answers", round=task.counters["question_rounds"])
     h.move(task, State.PLANNING)
     return StepResult(True, "Saved. Next: web-harness task run --background", str(task.state))
@@ -760,9 +742,7 @@ def revise_plan(h: Harness, feedback: str) -> StepResult:
     task = h.store.require_active()
     if task.state not in (State.PLAN_READY, State.BLOCKED):
         return StepResult(False, f"Task {task.id} is {task.state}; there is no plan to revise.")
-    previous = h.read_text(task, "answers.md")
-    entry = f"Feedback on plan v{task.counters['plan_version']}:\n{feedback.strip()}\n"
-    (h.folder(task) / "answers.md").write_text(previous + entry + "\n", encoding="utf-8")
+    h.add_answer(task, f"Feedback on plan v{task.counters['plan_version']}", feedback)
     task.record_decision("revise_plan", text=feedback.strip()[:500])
     h.move(task, State.PLANNING, note="user asked for changes")
     return StepResult(True, "Saved. Next: web-harness task run --background", str(task.state))
@@ -874,6 +854,20 @@ def _may_ask(h: Harness, task: Task, counter: str) -> bool:
     return rounds <= len(task.changes_asked) and attempts_left >= 2
 
 
+def build_checks(
+    ctx: DiffContext, cfg: dict[str, Any], timeout_s: float
+) -> list[tuple[str, CheckResult]]:
+    """The project's own tools on the change, for each language it touches."""
+    checks = (("JavaScript", js_checks.check), ("Python", python_checks.check))
+    results = ((name, check(ctx.root, ctx, cfg, timeout_s=timeout_s)) for name, check in checks)
+    return [(name, result) for name, result in results if result is not None]
+
+
+def all_findings(ctx: DiffContext, cfg: dict[str, Any]) -> list[Finding]:
+    """What the zero-token detectors say about the change."""
+    return run_all(ctx, cfg=cfg) + js_checks.translations_parity(ctx)
+
+
 def check_step(h: Harness) -> StepResult:
     """Zero-token gates on the current snapshot: build checks and detectors."""
     task = h.store.require_active()
@@ -889,12 +883,8 @@ def check_step(h: Harness) -> StepResult:
     base = task.base_tree or snapshot.EMPTY_TREE
     ctx = build_context(h.root, base, tree)
     timeout = float(h.cfg.get("limits", {}).get("build_timeout_min", 20)) * 60
-    builds: list[tuple[str, CheckResult]] = []
-    for name, check in (("JavaScript", js_checks.check), ("Python", python_checks.check)):
-        result = check(h.root, ctx, h.cfg, timeout_s=timeout)
-        if result is not None:
-            builds.append((name, result))
-    findings = run_all(h.root, base, tree, cfg=h.cfg) + js_checks.translations_parity(ctx)
+    builds = build_checks(ctx, h.cfg, timeout)
+    findings = all_findings(ctx, h.cfg)
     waived = {d["item"] for d in task.decisions if d["what"] == "waive"}
     critical = [
         f
@@ -928,6 +918,16 @@ def check_step(h: Harness) -> StepResult:
             if entered.untested and _may_ask(h, task, "access_test_rounds"):
                 asked.append("access_test_rounds")
                 extra_problems += entered.missing_tests()
+    if healthy and task.type == TaskType.BUGFIX and h.cfg.get("checks", {}).get("proof", True):
+        minutes = float(h.cfg.get("checks", {}).get("mutation_minutes", 3))
+        proof = red_first.measure(h.root, ctx, h.cfg, minutes=minutes)
+        if proof is not None:
+            extras["proof"] = {"status": proof.status, "message": proof.message}
+            # A small fix may have no test; a test that shows nothing is worth a second look.
+            wanted = proof.status != "NO_TEST" or task.size != Size.S
+            if proof.problems() and wanted and _may_ask(h, task, "proof_rounds"):
+                asked.append("proof_rounds")
+                extra_problems += proof.problems()
     if healthy:
         measured = _test_strength(h, task, tree, ctx)
         if measured is not None:
@@ -992,18 +992,30 @@ def _diff_for_review(h: Harness, task: Task, tree: str) -> str:
         diff = stored
     else:
         base = task.base_tree or snapshot.EMPTY_TREE
+        changes = snapshot.changed_files(h.root, base, tree)
+        # The risky files first: a long diff is cut at its end.
+        order = change_map.reading_order(c.path for c in changes)
         if h.efficiency_mode(task) != "thorough":
-            skip = [*(h.cfg.get("paths", {}).get("generated") or []), *LOCKFILE_GLOBS]
-            changes = snapshot.changed_files(h.root, base, tree)
+            skip = [*(h.cfg.get("paths", {}).get("generated") or []), *change_map.LOCKS]
             keep = [f":(literal){c.path}" for c in changes if not matches(c.path, skip)]
-            diff = snapshot.diff(h.root, base, tree, *keep) if keep else ""
+            diff = snapshot.diff(h.root, base, tree, *keep, order=order) if keep else ""
         else:
-            diff = snapshot.diff(h.root, base, tree)
+            diff = snapshot.diff(h.root, base, tree, order=order)
     diff = redact(diff)
     cap = MAX_DIFF_CHARS if h.efficiency_mode(task) == "thorough" else COMPACT_DIFF_CHARS
     if len(diff) > cap:
         diff = diff[:cap] + "\n... (diff cut here: read the remaining files directly)"
     return diff
+
+
+def _plan_note(h: Harness, task: Task, plan: dict[str, Any] | None, tree: str) -> list[str]:
+    """What the change does beyond the plan you approved. A later request of yours goes beyond
+    it too, and an edit of your own is yours."""
+    if not plan or task.changes_asked:
+        return []
+    changes = snapshot.changed_files(h.root, task.base_tree or snapshot.EMPTY_TREE, tree)
+    yours = set(task.user_files) - set(task.agent_files)
+    return change_map.plan_note(plan, [c.path for c in changes if c.path not in yours])
 
 
 def _asked(task: Task, plan: dict[str, Any]) -> str:
@@ -1038,9 +1050,10 @@ def qa_step(h: Harness) -> StepResult:
     if checks and checks.get("problems"):
         checks_text += "\n" + "\n".join(f"- {p}" for p in checks["problems"][:20])
     if checks and checks["tree"] == tree:
-        for extra in ("smoke", "access", "strength"):
+        for extra in report.EXTRA_CHECKS:
             if checks.get(extra):
                 checks_text += f"\n{checks[extra]['message']}"
+        checks_text += "".join(f"\n{note}" for note in _plan_note(h, task, plan_data, tree))
         skipped = [name for name, status in checks.get("builds", {}).items() if status == "SKIPPED"]
         checks_text += "".join(f"\n{name} build checks did not run here." for name in skipped)
     author = task.agents.get("implementer", {}).get("provider")
@@ -1115,11 +1128,6 @@ def _no_app(h: Harness) -> str:
     return ""
 
 
-def browser_viewports(h: Harness) -> list[str]:
-    """The windows a browser test can use here: none when there is no app to open."""
-    return [] if _no_app(h) else list(VIEWPORTS)
-
-
 def _run_e2e(h: Harness, url: str) -> e2e.SuiteRun:
     return e2e.run_suite(
         h.root,
@@ -1161,7 +1169,7 @@ def proposed_specs(h: Harness) -> tuple[Task | None, list[Path]]:
 
 def browser_test_due(h: Harness, task: Task) -> bool:
     """Setup chose agent testing, and this version of the change was not tried yet."""
-    if task.state != State.REVIEW_READY or task.type in (TaskType.REVIEW, TaskType.QUESTION):
+    if task.state != State.REVIEW_READY or not task.changes_code:
         return False
     if h.cfg.get("browser", {}).get("tester") != "agent":
         return False
@@ -1175,7 +1183,7 @@ def browser_test_due(h: Harness, task: Task) -> bool:
 def request_browser_test(h: Harness, note: str = "", viewport: str = "") -> StepResult:
     """The user asked an agent to try the finished change in a browser."""
     task = h.store.require_active()
-    if task.type in (TaskType.REVIEW, TaskType.QUESTION):
+    if not task.changes_code:
         return StepResult(
             False, f"A {task.type} task has no app change to try in a browser.", str(task.state)
         )
@@ -1508,7 +1516,7 @@ def _edits_message(files: list[str]) -> str:
 
 def _code_step_next(h: Harness, task: Task) -> bool:
     """True when the next step builds on the files: implement, check or review."""
-    if task.type in (TaskType.REVIEW, TaskType.QUESTION):
+    if not task.changes_code:
         return False
     if task.state == State.CREATED:
         return h.skip_planner(task)
@@ -1547,7 +1555,7 @@ def _pipeline_step(h: Harness, task: Task) -> StepResult | None:
             h.log.event("outside_edits", task=task.id, files=edits[:50], state=str(task.state))
             return h.block(task, _edits_message(edits))
     state = task.state
-    changes_code = task.type not in (TaskType.REVIEW, TaskType.QUESTION)
+    changes_code = task.changes_code
     no_plan = h.skip_planner(task)
     if state == State.PLANNING or (state == State.CREATED and not no_plan and changes_code):
         return plan_step(h)
@@ -1883,7 +1891,7 @@ def retry(h: Harness) -> StepResult:
 def include_edits(h: Harness) -> StepResult:
     """The user keeps their own edits in the task: the checks and QA cover them too."""
     task = h.store.require_active()
-    if task.type in (TaskType.REVIEW, TaskType.QUESTION):
+    if not task.changes_code:
         return StepResult(False, f"A {task.type} task does not change code.", str(task.state))
     if task.state not in (State.BLOCKED, State.REVIEW_READY):
         return StepResult(
@@ -2053,19 +2061,26 @@ def review_report(h: Harness) -> StepResult:
         for f in (h.load_json(task, "findings.json") or [])
     ]
     commit_message = None
-    if task.type not in (TaskType.REVIEW, TaskType.QUESTION) and task.agent_files:
+    if task.changes_code and task.agent_files:
         commit_message = conventions.suggest_commit(
             conventions.detect(h.root),
             task_type=str(task.type),
             title=task.title,
             request=task.request,
         )
+    base = task.base_tree or snapshot.EMPTY_TREE
+    plan_data = h.load_json(task, "plan.json")
+    order = change_map.reading_order(
+        (c.path for c in snapshot.changed_files(h.root, base, tree)),
+        [f.file for f in findings if f.severity != Severity.INFO],
+    )
     text = report.review_pack(
         task,
-        plan_data=h.load_json(task, "plan.json"),
+        plan_data=plan_data,
         qa_data=h.load_json(task, "qa.json"),
         findings=findings,
-        diff_stat=snapshot.diff_stat(h.root, task.base_tree or snapshot.EMPTY_TREE, tree),
+        diff_stat=snapshot.diff_stat(h.root, base, tree, order),
+        plan_note=_plan_note(h, task, plan_data, tree),
         usage=h.ledger.total(task.id),
         runs=h.ledger.runs(task.id),
         current_tree=tree,
@@ -2128,9 +2143,7 @@ def waive(h: Harness, item: str, reason: str) -> StepResult:
 def request_change(h: Harness, text: str) -> StepResult:
     task = h.store.require_active()
     (h.folder(task) / "change-request.md").write_text(text.strip() + "\n", encoding="utf-8")
-    previous = h.read_text(task, "answers.md")
-    entry = f"Change the user asked for after review:\n{text.strip()}\n\n"
-    (h.folder(task) / "answers.md").write_text(previous + entry, encoding="utf-8")
+    h.add_answer(task, "Change the user asked for after review", text)
     task.record_decision("change_request", text=text.strip()[:4000])
     task.verified_by = None  # the change will be different: it needs a new test
     h.move(task, State.CHANGE_REQUESTED)

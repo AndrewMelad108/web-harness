@@ -7,6 +7,69 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Setup asks first how you want to work: the guard and the checks only (the default on a new
+  computer), or the whole team. Without the team it asks fewer questions, adds nothing to
+  `AGENTS.md` or `CLAUDE.md`, and no later command brings the Lead's instructions back. Setting:
+  `team.enabled`; computers and projects that are already set up keep the team. See
+  [Start in five minutes](docs/five-minutes.md).
+- The guard reads what a command starts: shell scripts, makefile recipes, package.json scripts and
+  the commands inside Python, Node, Perl, Ruby or PHP code. `git push --force` is refused there
+  too. See [Safety](docs/safety.md#scripts-count-as-the-commands-in-them).
+  When a command fills a script from another file and then runs it, the guard asks.
+- The guard refuses a search, a copy or an archive of a whole folder when a secret file is in it
+  (`grep -r KEY .`, `find . -exec cat`, `tar czf a.tgz .`), and says how to leave the file out.
+  An option may be cut short (`grep --recurs`), and `zip -x` counts only when it really leaves
+  the file out in every folder.
+  Printing a secret variable (`echo $API_KEY`) is refused too.
+- Git hooks (Husky, Lefthook, pre-commit, lint-staged) are protected files: an edit asks you. A
+  hook that loses a check, or no longer stops when one fails, fails the checks.
+- Bug fixes: the new and changed tests also run on the code from before the fix, in a copy. A
+  test that passes there too does not show the bug, so it goes back to the Implementer once.
+  Setting: `checks.proof`. See [Test strength](docs/test-strength.md#does-the-test-show-the-bug).
+- Removed protection: a login or permission check, input validation, a rate limit, CSRF
+  protection, a signature check, a transaction or the handling of an error that a change only
+  takes away is shown.
+- Things still used: a deleted file or export that is still imported, and a package.json script
+  or an environment variable that the README, the CI or `.env.example` still names.
+- Failures that look like an empty answer: a request whose error becomes `[]`, `{}` or `null`.
+- Async mistakes: `forEach(async ...)`, an async test in `filter` or `some`, `new Promise(async
+  ...)`, and a listener, timer or socket that outlives its component.
+- Endpoints: the owner of a record taken from the request, a whole request body that is saved, a
+  webhook that does not check its sender, an internal error sent to the visitor, and a login
+  without a rate limit (a hint).
+- Files that say in their first lines that a program writes them: an edit asks you, and a change
+  to one is shown.
+- The review pack and QA name the files that changed without being in the plan, and the planned
+  ones that did not change. Risky files come first, in the pack and in what QA reads.
+- `web-harness check --base origin/main` reads everything since the branch left main, and
+  `--format github` writes the findings on the lines of a pull request. See
+  [Checks outside a task](docs/ci.md).
+- `checks.on_stop` (off by default): when Claude Code says it is done and no task is open, the
+  detectors read the change, and a critical finding goes back to it once. Install the guard
+  again to get the hook: `web-harness rules sync --hooks`.
+- Agent permissions: a change that lets agents do more without asking is flagged, in the settings
+  of Claude Code, Codex, Gemini, Cursor and VS Code. Running anything without asking, and
+  removing a `deny` rule, fail the checks.
+- CI security: a workflow where a stranger's pull request or text can run commands with your
+  secrets fails the checks. `write-all` and actions from `@main` are warnings.
+- Repeated code: a new block that another file already has is a warning, with the place of the
+  first one.
+- Install scripts (`postinstall`, `prepare`...) that a change adds to package.json are shown.
+- Web security also finds `cors()` without a list, a file path or an address taken from the
+  request, objects merged key by key, tokens made with `Math.random` or `random`, and login
+  tokens accepted without a signature. Emptying an element (`innerHTML = ""`) is no longer
+  flagged.
+- The smoke launch notes a page that jumps while it loads (CLS above 0.25).
+- Unfinished work is found: a comment where the rest of the code was (`// ... existing code ...`)
+  and a breakpoint fail the checks. "Not implemented", "in a real app this would...", made-up data
+  "for now", filler text and placeholder pictures are shown to QA and to you.
+- Unknown packages: an import that neither package.json nor the lock file knows fails the checks,
+  because agents invent package names and people publish harmful packages under them. A package
+  that is only there for another one, and a Python import that no requirements file explains, are
+  warnings. Nothing is looked up on the internet.
+- Hidden text: characters that a person does not see, in code or in the files that agents follow
+  (`AGENTS.md`, `CLAUDE.md`, Cursor rules...), and lines there that tell agents to keep something
+  from you. `web-harness doctor` reads the files that are already in the project.
 - Task board, from mobile-harness: every project has Backlog, To do, In progress and Done in the
   virtual office. Add and drag cards, ask the Lead to add or move them, and give a card to the
   team with Start: it follows the task to Done. **Import tasks** has the Lead bring your tickets
@@ -39,6 +102,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
+- The guard answers about 20 ms sooner on each tool call (about 90 ms in place of 110 on a laptop):
+  it loads less, and compiles only the path patterns that can match.
+- The documentation is easier to enter: a short README, an [index](docs/README.md) by what you
+  want to do, [Start in five minutes](docs/five-minutes.md) for the guard and the checks without
+  the team, and [Features](docs/features.md) with everything the README listed before. New page
+  for the `profiles`, `providers`, `claude`, `codex` and `agy` commands:
+  [Claude, Codex and Antigravity accounts](docs/cli-accounts.md).
+- The guard also asks before `rsync --delete`, `tar --remove-files`, `rclone`, `gsutil`,
+  `rails db:...`, `pkill`, `killall`, `systemctl stop`, `crontab`, `nc` and sending mail, and
+  refuses `mkfs.ext4`, `parted`, `wipefs` and other disk tools.
 - The guard treats the project's ticket server, and any server named after a tracker, like your
   own connections: every tool that does more than read asks you first.
 - In the office, a Claude Code Lead can read tickets from the project's tracker servers.
@@ -49,6 +122,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   less for it.
 
 ### Fixed
+- `web-harness zoho <name>` also moves the project's tickets to that server, as it does for Linear
+  and Jira.
+- Web security and new environment variables are read in `.mts` and `.cts` files too, and the
+  variables also in `.cjs`.
+- QA no longer reads the diff of `npm-shrinkwrap.json`, `bun.lockb`, `pdm.lock` and `Pipfile.lock`,
+  as with the other lock files.
 - A changed service behind a router runs the tests of the API. In a FastAPI project with a
   service, a router, `main.py` and a `conftest.py`, the tests were one step too far, so none ran
   and the test strength said that no test reaches the file.

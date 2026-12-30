@@ -21,6 +21,7 @@ from . import (
     tickets,
 )
 from .core import snapshot
+from .detectors import hidden
 from .guard import seen as guard_seen
 from .paths import ProjectPaths, find_project_root
 from .platforms.browser import app as browser_app
@@ -31,6 +32,7 @@ from .platforms.js import doctor as js_doctor
 from .platforms.python import doctor as python_doctor
 from .providers import REGISTRY
 from .providers import profiles as provider_profiles
+from .providers.agy import Bucket
 from .providers.errors import LIMIT_ERRORS, ErrorKind
 from .providers.fallback import Health
 from .rules import generator
@@ -161,7 +163,8 @@ def summary(lines: list[Line]) -> str:
     return ", ".join(parts) + "." + tail
 
 
-def global_checks() -> list[Line]:
+def global_checks(agy_usage: list[Bucket] | None = None) -> list[Line]:
+    """`agy_usage`: the agy quota, when the caller has just asked for it."""
     lines = [Line(sys.version_info >= (3, 11), "Python", sys.version.split()[0])]
     version = snapshot.git_version()
     lines.append(
@@ -198,7 +201,9 @@ def global_checks() -> list[Line]:
         hooked = generator.hook_installed(name)
         lines.append(guard_line(name, hooked))
         if name == "agy":
-            lines += agy_quota_lines(provider)
+            if agy_usage is None:
+                agy_usage = REGISTRY["agy"].usage()
+            lines += agy_quota_lines(agy_usage)
         for ok, detail, fix in provider_profiles.global_lines(cfg, name, exe=provider.executable()):
             head, sep, rest = detail.partition(": ")
             lines.append(Line(ok, head if sep else name, rest if sep else detail, fix))
@@ -241,10 +246,8 @@ def connection_checks(cfg: dict) -> list[Line]:
     return lines
 
 
-def agy_quota_lines(provider: object) -> list[Line]:
+def agy_quota_lines(buckets: list[Bucket] | None) -> list[Line]:
     """The agy quota per model group, from `agy usage --json` (agy 1.5.22 and later)."""
-    usage = getattr(provider, "usage", None)
-    buckets = usage() if callable(usage) else None
     if not buckets:
         return [
             Line(
@@ -285,9 +288,37 @@ def project_checks(start: Path | None = None) -> list[Line]:
             "Run: web-harness rules sync",
         )
     )
-    agents = root / "AGENTS.md"
-    has_block = agents.exists() and generator.BEGIN in agents.read_text(encoding="utf-8")
-    lines.append(Line(has_block, "Lead instructions", "AGENTS.md", "Run: web-harness rules sync"))
+    cfg = config.effective(config.load_global(), config.load_project(paths))
+    team = config.team_on(cfg)
+    has_block = generator.has_block(root)
+    if team or has_block:
+        detail = "AGENTS.md" if team else "still in AGENTS.md, but team.enabled is false"
+        fix = "Run: web-harness rules sync"
+        lines.append(Line(has_block == team, "Lead instructions", detail, fix))
+    else:
+        lines.append(Line(True, "team", "off (team.enabled): the guard and the checks only"))
+    on_stop = cfg.get("checks", {}).get("on_stop") is True
+    if on_stop and not generator.hook_installed("claude", event="Stop"):
+        lines.append(
+            Line(
+                False,
+                "check when Claude Code stops",
+                "checks.on_stop is on, but its hook is not installed",
+                "Run: web-harness rules sync --hooks",
+            )
+        )
+    strange = hidden.review(root)
+    if strange:
+        shown = "; ".join(f"{where} {what}" for where, what in strange[:3])
+        more = f" (and {len(strange) - 3} more)" if len(strange) > 3 else ""
+        lines.append(
+            Line(
+                False,
+                "instructions for agents",
+                shown + more,
+                "Read these lines: agents follow them. Remove what you did not write",
+            )
+        )
     detection = detect(root)
     lines.append(
         Line(
@@ -298,7 +329,6 @@ def project_checks(start: Path | None = None) -> list[Line]:
     )
     if detection.notes:
         lines.append(Line(None, "platforms", "; ".join(detection.notes)))
-    cfg = config.effective(config.load_global(), config.load_project(paths))
     lines += [_line(c) for c in (*js_doctor.run(root, cfg), *python_doctor.run(root, cfg))]
     problems = config.validate(cfg)
     lines.append(Line(not problems, "config", "valid" if not problems else "; ".join(problems)))
@@ -319,9 +349,10 @@ def project_checks(start: Path | None = None) -> list[Line]:
         lines += [
             Line(ok, "test accounts", detail, fix) for ok, detail, fix in testaccounts.status(root)
         ]
-        lines += [
-            Line(ok, "code map", detail, fix) for ok, detail, fix in codemap.status(root, cfg)
-        ]
+        if team:
+            lines += [
+                Line(ok, "code map", detail, fix) for ok, detail, fix in codemap.status(root, cfg)
+            ]
         lines += [
             Line(ok, "language server", detail, fix)
             for ok, detail, fix in lsp.status(root, platforms, providers)
@@ -335,7 +366,8 @@ def project_checks(start: Path | None = None) -> list[Line]:
     lines += [
         Line(ok, "tickets", detail, fix) for ok, detail, fix in tickets.doctor_lines(root, cfg)
     ]
-    lines += browser_test_checks(root, cfg)
+    if team or cfg.get("browser", {}).get("smoke_launch"):
+        lines += browser_test_checks(root, cfg)
     lines += coexistence_checks(root)
     return lines
 

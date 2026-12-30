@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path
 
 from ..core import snapshot
 
+SCRIPTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+JS = (*SCRIPTS, ".vue", ".svelte", ".astro")
+MARKUP = (".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html")
 MAX_TEXT_BYTES = 1024 * 1024
+LONG_LINE = 2000  # characters: a longer line was written by a tool, not by a person
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -18,6 +24,15 @@ class Severity(StrEnum):
     CRITICAL = "critical"  # must be fixed, or waived by you with a reason
     WARNING = "warning"  # shown in the review; QA must look at it
     INFO = "info"
+
+
+def json_object(text: str | None) -> dict:
+    """The object in a JSON text; {} when there is none."""
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 @dataclass
@@ -48,15 +63,21 @@ class FileChange:
     def name(self) -> str:
         return self.path.rsplit("/", 1)[-1]
 
-    @property
+    @cached_property
     def suffix(self) -> str:
         return Path(self.path).suffix.lower()
 
     def added_text(self) -> str:
         return "\n".join(text for _, text in self.added)
 
-    def removed_text(self) -> str:
-        return "\n".join(text for _, text in self.removed)
+    def added_code(self) -> list[tuple[int, str]]:
+        """The added lines, without comments and without the lines that a tool wrote."""
+        marks = ("#",) if self.suffix == ".py" else ("//", "*", "/*")
+        return [
+            (number, text)
+            for number, text in self.added
+            if len(text) <= LONG_LINE and not text.lstrip().startswith(marks)
+        ]
 
 
 @dataclass
@@ -66,15 +87,19 @@ class DiffContext:
     head: str
     changes: list[FileChange]
     base_files: list[str] = field(default_factory=list)  # every path in the base snapshot
-
-    def by_suffix(self, *suffixes: str) -> list[FileChange]:
-        return [c for c in self.changes if c.suffix in suffixes]
+    _base: dict[str, str | None] = field(default_factory=dict, repr=False)
 
     def find(self, predicate: Callable[[FileChange], bool]) -> list[FileChange]:
         return [c for c in self.changes if predicate(c)]
 
     def base_text(self, path: str) -> str | None:
-        return _blob_text(self.root, self.base, path)
+        if path not in self._base:
+            self._base[path] = _blob_text(self.root, self.base, path)
+        return self._base[path]
+
+    def base_texts(self, paths: list[str]) -> Iterator[tuple[str, str]]:
+        """The same for many files, read together. Files without a text are left out."""
+        return snapshot.blobs(self.root, self.base, paths, MAX_TEXT_BYTES)
 
 
 def _blob_text(root: Path, tree: str, path: str) -> str | None:
@@ -85,6 +110,13 @@ def _blob_text(root: Path, tree: str, path: str) -> str | None:
     if not blob.ok or "\0" in blob.stdout[:8000]:
         return None
     return blob.stdout
+
+
+def _texts(root: Path, tree: str, paths: list[str]) -> dict[str, str | None]:
+    found: dict[str, str | None] = dict(snapshot.blobs(root, tree, paths, MAX_TEXT_BYTES))
+    # git reads the names of many files line by line, so these are read alone.
+    found |= {p: _blob_text(root, tree, p) for p in paths if "\n" in p}
+    return found
 
 
 def parse_unified_diff(text: str) -> dict[str, FileChange]:
@@ -126,21 +158,20 @@ def parse_unified_diff(text: str) -> dict[str, FileChange]:
     return files
 
 
-def build_context(root: Path, base: str, head: str, *, with_text: bool = True) -> DiffContext:
+def build_context(root: Path, base: str, head: str) -> DiffContext:
     changes = snapshot.changed_files(root, base, head)
     diff_text = snapshot.git(
         root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head
     ).stdout
     parsed = parse_unified_diff(diff_text)
+    old = _texts(root, base, [c.path for c in changes if c.status != "A"])
+    new = _texts(root, head, [c.path for c in changes if c.status != "D"])
     out: list[FileChange] = []
     for change in changes:
         item = parsed.get(change.path, FileChange(change.status, change.path))
         item.status = change.status
-        if with_text:
-            if change.status != "A":
-                item.old_text = _blob_text(root, base, change.path)
-            if change.status != "D":
-                item.new_text = _blob_text(root, head, change.path)
+        item.old_text = old.get(change.path)
+        item.new_text = new.get(change.path)
         out.append(item)
     listing = snapshot.git(root, "ls-tree", "-r", "--name-only", "-z", base, check=False).stdout
     return DiffContext(root, base, head, out, [p for p in listing.split("\0") if p])

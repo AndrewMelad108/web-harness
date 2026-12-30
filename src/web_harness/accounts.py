@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import proc
+from . import jsonfile, proc
 from .core import snapshot
 from .paths import ProjectPaths
 
@@ -182,11 +182,7 @@ def _state_path(root: Path) -> Path:
 
 
 def state(root: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(_state_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return jsonfile.read_object(_state_path(root))
 
 
 @dataclass

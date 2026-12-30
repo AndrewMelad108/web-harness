@@ -6,12 +6,11 @@ projects, so a limit hit in one project is respected in the others.
 
 from __future__ import annotations
 
-import json
-import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .. import jsonfile
 from ..config.schema import VENDOR
 from ..paths import global_state_dir
 from . import profiles
@@ -38,16 +37,10 @@ class Health:
         self.path = path or global_state_dir() / "providers.json"
 
     def _load(self) -> dict[str, Any]:
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        return jsonfile.read_object(self.path)
 
     def _save(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        jsonfile.write(self.path, data)
 
     def entries(self) -> dict[str, dict[str, Any]]:
         data = self._load()

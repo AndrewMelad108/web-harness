@@ -9,7 +9,11 @@ import sys
 def main() -> int:
     argv = sys.argv[1:]
     if len(argv) == 2 and argv[0] == "guard":
+        import gc
+
         from .guard import scope
+
+        gc.disable()  # one short answer: nothing is worth collecting
 
         if argv[1] in scope.CLIS:
             try:

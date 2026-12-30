@@ -5,6 +5,9 @@ one. Each repository must commit with the right name and email, and push with th
 login. web-harness keeps a short list of your accounts on your computer, and each
 project picks one.
 
+For two Claude, Codex or Antigravity accounts, see
+[Claude, Codex and Antigravity accounts](cli-accounts.md).
+
 ## Setting it up
 
 `web-harness setup global` asks for your accounts, and `web-harness setup project`

@@ -42,7 +42,9 @@ _SENSITIVE_KEY = (
     r"private[_\-]?key|access[_\-]?key|client[_\-]?secret|credentials?)[A-Za-z0-9_.\-]*)"
 )
 _ASSIGNMENT = re.compile(
-    r"(?i)(?P<key>[\"']?" + _SENSITIVE_KEY + r"[\"']?\s*[:=]\s*)"
+    # It starts where a word starts: without that, a long line without spaces (a minified
+    # file) is tried again from each of its letters.
+    r"(?i)(?P<key>[\"']?(?<![A-Za-z0-9_.\-])" + _SENSITIVE_KEY + r"[\"']?\s*[:=]\s*)"
     r"(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s,;}\]]+)"
 )
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")

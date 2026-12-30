@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .redact import redact, redact_obj
 
 # Kinds of events, so reports can be filtered.
 KINDS = (
@@ -46,6 +45,8 @@ class DebugLog:
     def event(self, kind: str, **fields: Any) -> None:
         if not self.enabled:
             return
+        from .redact import redact_obj  # here: most tool calls write no event
+
         now = _now()
         record = {"ts": now.isoformat(timespec="milliseconds"), "kind": kind}
         record.update(redact_obj(fields))
@@ -87,6 +88,8 @@ class DebugLog:
             "generated_at": _now().isoformat(timespec="seconds"),
             **(extra or {}),
         }
+        from .redact import redact, redact_obj
+
         out.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr(

@@ -13,13 +13,14 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .. import architecture, codemap, coexist, mcp, skills, tickets
+from .. import architecture, codemap, coexist, config, mcp, skills, tickets
 from ..core import snapshot
 from ..paths import ProjectPaths
 
 BEGIN = "<!-- web-harness:begin (managed by `web-harness rules sync`) -->"
 END = "<!-- web-harness:end -->"
 HOOK_MARK = "web_harness guard"
+STOP_TIMEOUT_S = 60
 # Antigravity's hooks.json maps a group name to its events, and each group can be
 # switched off with "enabled": false. Ours has its own group.
 AGY_GROUP = "web-harness-guard"
@@ -100,9 +101,12 @@ def _created_record(paths: ProjectPaths) -> Path:
 
 
 def sync_project(root: Path, cfg: dict[str, Any]) -> list[str]:
-    """Write the Lead's instructions for every CLI. Returns what changed, in plain words."""
+    """Write the Lead's instructions for every CLI, or take them out when the project works
+    without the team. Returns what changed, in plain words."""
     paths = ProjectPaths(root).ensure()
     snapshot.ensure_excluded(root)
+    if not config.team_on(cfg):
+        return [f"{name}: the Lead's instructions are taken out" for name in remove_project(root)]
     lead = cfg.get("lead", {})
     body = render(
         "lead",
@@ -118,7 +122,7 @@ def sync_project(root: Path, cfg: dict[str, Any]) -> list[str]:
     body += skills.rules_note(root)
     body += mcp.rules_note(root)
     body += tickets.rules_note(cfg)
-    body += codemap.rules_note(root, cfg)
+    body += codemap.rules_note(cfg)
     record_path = _created_record(paths)
     created = (
         set(json.loads(record_path.read_text(encoding="utf-8"))) if record_path.exists() else set()
@@ -157,6 +161,12 @@ def remove_project(root: Path) -> list[str]:
 
 
 # ---- guard hooks in each CLI's user settings ---------------------------------------
+
+
+def has_block(root: Path) -> bool:
+    """Whether AGENTS.md holds the Lead's instructions."""
+    agents = root / "AGENTS.md"
+    return agents.exists() and BEGIN in agents.read_text(encoding="utf-8")
 
 
 def hook_command(cli: str) -> str:
@@ -220,6 +230,15 @@ def _our_entry(cli: str) -> dict[str, Any]:
     }
 
 
+def _events(cli: str) -> dict[str, dict[str, Any]]:
+    """What we add to each event. Claude Code also tells us when it stops (checks.on_stop)."""
+    events = {"PreToolUse": _our_entry(cli)}
+    if cli == "claude":
+        hook = {"type": "command", "command": hook_command(cli), "timeout": STOP_TIMEOUT_S}
+        events["Stop"] = {"hooks": [hook]}
+    return events
+
+
 def _has_our_hook(entries: Any) -> bool:
     return isinstance(entries, list) and len(_without_our_hooks(entries)) != len(entries)
 
@@ -232,9 +251,8 @@ def install_hook(cli: str, home: Path | None = None, *, config_dir: Path | None 
         _write_json(path, data)
         return path
     hooks = data.setdefault("hooks", {})
-    entries = _without_our_hooks(hooks.get("PreToolUse", []))
-    entries.append(_our_entry(cli))
-    hooks["PreToolUse"] = entries
+    for event, entry in _events(cli).items():
+        hooks[event] = [*_without_our_hooks(hooks.get(event, [])), entry]
     if cli == "claude":
         permissions = data.setdefault("permissions", {})
         deny = permissions.setdefault("deny", [])
@@ -256,10 +274,14 @@ def uninstall_hook(cli: str, home: Path | None = None, *, config_dir: Path | Non
         _write_json(path, data)
         return True
     hooks = data.get("hooks", {})
-    before = len(hooks.get("PreToolUse", []))
-    hooks["PreToolUse"] = _without_our_hooks(hooks.get("PreToolUse", []))
-    if not hooks["PreToolUse"]:
-        hooks.pop("PreToolUse")
+    removed = False
+    for event in _events(cli):
+        entries = hooks.get(event, [])
+        removed = removed or _has_our_hook(entries)
+        if kept := _without_our_hooks(entries):
+            hooks[event] = kept
+        else:
+            hooks.pop(event, None)
     if not hooks:
         data.pop("hooks", None)
     if cli == "claude" and "permissions" in data:
@@ -270,10 +292,16 @@ def uninstall_hook(cli: str, home: Path | None = None, *, config_dir: Path | Non
         if not data["permissions"]:
             data.pop("permissions")
     _write_json(path, data)
-    return before != len(hooks.get("PreToolUse", []))
+    return removed
 
 
-def hook_installed(cli: str, home: Path | None = None, *, config_dir: Path | None = None) -> bool:
+def hook_installed(
+    cli: str,
+    home: Path | None = None,
+    *,
+    config_dir: Path | None = None,
+    event: str = "PreToolUse",
+) -> bool:
     path = hook_file(cli, home, config_dir=config_dir)
     try:
         data = _load_json(path)
@@ -287,4 +315,4 @@ def hook_installed(cli: str, home: Path | None = None, *, config_dir: Path | Non
             and _has_our_hook(group.get("PreToolUse"))
         )
     hooks = data.get("hooks")
-    return isinstance(hooks, dict) and _has_our_hook(hooks.get("PreToolUse", []))
+    return isinstance(hooks, dict) and _has_our_hook(hooks.get(event))

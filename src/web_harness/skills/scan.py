@@ -38,7 +38,6 @@ CONFLICTS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".awk")
-TEXT_SUFFIXES = (".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".xml")
 MAX_TOTAL = 2_000_000
 MAX_FILE = 500_000
 

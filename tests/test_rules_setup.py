@@ -69,6 +69,7 @@ class HookTests(TempHomeTestCase):
         self.assertEqual(data["hooks"]["PreToolUse"][0], mine)
         self.assertIn("web_harness guard claude", json.dumps(data["hooks"]))
         self.assertIn("Read(**/.env)", data["permissions"]["deny"])
+        self.assertEqual(1, len(data["hooks"]["Stop"]))
         self.assertTrue(generator.hook_installed("claude", home))
         self.assertTrue(settings.with_name("settings.json.web-harness.bak").exists())
         self.assertTrue(generator.uninstall_hook("claude", home))
@@ -83,6 +84,7 @@ class HookTests(TempHomeTestCase):
             self.assertTrue(path.exists())
             self.assertTrue(generator.hook_installed(cli, home))
             self.assertNotIn("permissions", json.loads(path.read_text()))
+            self.assertNotIn("Stop", path.read_text())
             self.assertTrue(generator.uninstall_hook(cli, home))
             self.assertFalse(generator.hook_installed(cli, home))
 
@@ -159,6 +161,7 @@ class WizardTests(TempHomeTestCase):
     def test_global_setup_with_answers(self) -> None:
         prompter, said = scripted(
             [
+                "2",  # the whole team
                 "claude, codex",  # allowed CLIs
                 "1",  # lead: claude
                 "Nour",
@@ -192,6 +195,7 @@ class WizardTests(TempHomeTestCase):
     def test_global_setup_where_the_user_picks_the_models(self) -> None:
         prompter, said = scripted(
             [
+                "2",  # the whole team
                 "claude",  # allowed CLIs
                 "",  # lead: claude
                 "",  # name
@@ -220,6 +224,64 @@ class WizardTests(TempHomeTestCase):
         self.assertEqual(cfg["models"]["claude"]["implementer"]["L"], "sonnet")
         self.assertEqual(cfg["models"]["claude"]["qa"]["M"], "")
         self.assertTrue(any("Allowed for the Lead to pick: sonnet, opus" in s for s in said))
+
+    def test_the_guard_and_the_checks_without_the_team(self) -> None:
+        prompter, _ = scripted(
+            [
+                "",  # the first answer offered on a new computer
+                "codex",  # allowed CLIs
+                "n",  # no GitHub accounts
+                "",  # debug log
+                "y",  # guard in codex
+            ]
+        )
+        cfg = setup_global(prompter)
+        self.assertEqual(cfg["team"], {"enabled": False})
+        self.assertEqual(cfg["lead"]["provider"], "codex")
+        self.assertEqual(config.warnings(cfg), [])
+        self.assertTrue(generator.hook_installed("codex", self.tmp / "user"))
+
+        cfg["models"]["codex"] = {"planner": {"S": "mine", "M": "", "L": ""}}
+        config.save_global(cfg)
+        again = setup_global(scripted(["", "codex"])[0])
+        self.assertEqual(again["team"], {"enabled": False}, "the last answer is the default")
+        self.assertEqual(again["models"]["codex"]["planner"]["S"], "mine", "your models stay")
+
+        root = make_repo(self.tmp / "app")
+        react_app(root)
+        (root / "CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
+        generator.sync_project(root, {})  # from an older setup
+        asked: list[str] = []
+        said: list[str] = []
+
+        def ask(question: str) -> str:
+            asked.append(question)
+            return ""
+
+        cfg = setup_project(Prompter(ask=ask, say=said.append), root)
+        self.assertEqual(cfg["team"], {"enabled": False})
+        self.assertFalse((root / "AGENTS.md").exists())
+        self.assertEqual((root / "CLAUDE.md").read_text(encoding="utf-8").strip(), "# Mine")
+        heard = "\n".join([*asked, *said])
+        for word in ("Add the Lead", "Graphify", "tickets", "test account", "Which backend"):
+            self.assertNotIn(word, heard)
+        self.assertIn("web-harness check", said[-1])
+
+        merged = config.effective(config.load_global(), config.load_project(ProjectPaths(root)))
+        self.assertEqual(generator.sync_project(root, merged), [], "it stays out")
+        merged["team"]["enabled"] = True
+        self.assertTrue(generator.sync_project(root, merged))
+        self.assertTrue(generator.has_block(root))
+
+    def test_a_project_can_choose_the_team_by_itself(self) -> None:
+        config.save_global({**config.load_global(), "team": {"enabled": False}})
+        root = make_repo(self.tmp / "app")
+        react_app(root)
+        prompter, _ = scripted(["2"])
+        self.assertEqual(setup_project(prompter, root)["team"], {"enabled": True})
+        self.assertTrue(generator.has_block(root))
+        prompter, said = scripted([])
+        self.assertEqual(setup_project(prompter, root)["team"], {"enabled": True})
 
     def test_project_setup_with_defaults(self) -> None:
         root = make_repo(self.tmp / "app")
@@ -328,6 +390,7 @@ class WizardTests(TempHomeTestCase):
         ]
         prompter, said = scripted(
             [
+                "2",  # the whole team
                 "claude, agy",  # allowed CLIs
                 "1",  # lead: claude
                 "Lead",
@@ -375,6 +438,7 @@ class WizardTests(TempHomeTestCase):
         ):
             proj_prompter, _ = scripted(
                 [
+                    "",  # the team, as in the global setup
                     "",  # architecture
                     "",  # backend
                     "",  # login page

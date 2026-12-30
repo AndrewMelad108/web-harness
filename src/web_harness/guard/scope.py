@@ -13,8 +13,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections import namedtuple
 from collections.abc import Mapping
-from typing import NamedTuple
 
 CLIS = ("claude", "codex", "agy")
 # Set by web-harness for the agents it starts: the guard always covers those.
@@ -22,9 +22,9 @@ OWN_AGENTS = ("WEB_HARNESS_ROLE", "WEB_HARNESS_TASK", "WEB_HARNESS_UI_LEAD")
 CONFIG = os.path.join(".web-harness", "project.toml")
 
 
-class Scope(NamedTuple):
-    root: str  # the work tree whose files the rules are about
-    home: str  # the project that holds .web-harness; differs only in a linked worktree
+# root: the work tree whose files the rules are about. home: the project that holds
+# .web-harness; differs only in a linked worktree. (typing.NamedTuple loads slowly.)
+Scope = namedtuple("Scope", ("root", "home"))
 
 
 def _main_worktree(folder: str) -> str | None:

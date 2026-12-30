@@ -106,7 +106,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
     if not build_changes:
         return []
     base_text = "\n".join(
-        text for path in ctx.base_files if BUILD_FILES.search(path) if (text := ctx.base_text(path))
+        text for _, text in ctx.base_texts([p for p in ctx.base_files if BUILD_FILES.search(p)])
     )
     findings: list[Finding] = []
     for job, libraries in GROUPS.items():
