@@ -68,12 +68,24 @@ def plan(task: Task, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+PLACES = 5  # that are named for one finding
+
+
 def findings_text(findings: list[Finding], limit: int = 15) -> str:
+    """One line for each finding, and one for all the places that have the same finding."""
     if not findings:
         return "None."
-    lines = [f"- [{f.severity}] {f.where()}: {f.message}" for f in findings[:limit]]
-    if len(findings) > limit:
-        lines.append(f"- ... and {len(findings) - limit} more")
+    same: dict[tuple[str, str], list[Finding]] = {}
+    for finding in findings:
+        same.setdefault((str(finding.severity), finding.message), []).append(finding)
+    lines = []
+    for (severity, message), found in same.items():
+        places = list(dict.fromkeys(f.where() for f in found))
+        if len(places) > PLACES:
+            places[PLACES:] = [f"{len(places) - PLACES} more"]
+        lines.append(f"- [{severity}] {', '.join(places)}: {message}")
+    if len(lines) > limit:
+        lines[limit:] = [f"- ... and {len(lines) - limit} more"]
     return "\n".join(lines)
 
 

@@ -11,10 +11,11 @@ The harness runs these outside the model. An agent saying "all tests pass" count
 |---|---|
 | 🧪 **The harness runs the checks** | Build, lint, code style and impacted tests run outside the model, for zero tokens. Results are bound to an exact snapshot hash. Old lint and style problems in files nobody touched never trap the team in a loop. See [gates](concepts.md#gates). |
 | 🕸️ **Web-aware detectors** | Missing or risky database migrations, secrets in public variables, server code in client components, server actions with no login check, raw HTML, SQL built from text, file paths and addresses taken from the request, guessable tokens, CORS and cookie mistakes, code copied from another file, new environment variables, duplicate libraries, keyboard and screen-reader problems, hardcoded strings and RTL issues. |
+| 🧵 **From the visitor to the harm** | What a visitor sends is followed through variables, helpers and the project's own files, to the query, the shell, the file or the page where it does harm. A value that the code checks or cleans on its way is left alone. No tokens. See [JavaScript](platforms/javascript.md#the-detectors-that-matter-here) and [Python](platforms/python.md#the-detectors-that-matter-here). |
 | 🚫 **Tamper-proof tests** | Editing an existing test, adding `.skip` or `.only`, suppressing lint or type errors, or re-recording a snapshot is flagged, and needs a reason or your approval. See [Safety](safety.md#tests-cannot-be-gamed). |
 | 🐞 **A bug fix that is proven** | The new test also runs on the code from before the fix, in a copy. If it passes there too, it does not show the bug and goes back to the Implementer. No tokens. See [Test strength](test-strength.md#does-the-test-show-the-bug). |
 | 🧬 **Tests that notice mistakes** | The harness breaks the changed lines on purpose, in a copy, and runs the tests. A mistake that no test notices goes back to the Implementer, then to QA and the report. No tokens. See [Test strength](test-strength.md). |
-| 🕳️ **What is not there any more** | A login check, a validation or an error's handling that a change only takes away, and a deleted file, export, script or variable that something still names. No tokens. |
+| 🕳️ **What is not there any more** | A login check, a validation or an error's handling that a change only takes away, and a deleted file, export, script or variable that something still names. It knows the checks that your project wrote itself, by the words in their names. No tokens. |
 | 🚪 **Who gets in?** | Every new or changed Django or FastAPI endpoint is called without a login and as another user, with your own tests' data. One that lets them in goes back to the Implementer, then to QA and the report. No tokens. See [Access check](access-check.md). |
 | 🚧 **"Done" means done** | `// ... rest of the code`, "not implemented", made-up data "for now", a forgotten breakpoint, and a package that no file of the project asks for (agents invent names) are found in the change. So are characters nobody can see, in the code and in the files agents follow. No tokens. See [Safety](safety.md#invented-packages-and-hidden-text). |
 | 🔓 **Who watches the agents' settings?** | A change that lets agents do more without asking (a wider permission, a removed rule, a new hook or MCP server), a CI workflow that a stranger's pull request can use, and a script that runs while packages install are found in the change. No tokens. See [Safety](safety.md#what-agents-may-do-and-who-may-use-your-ci). |
@@ -39,9 +40,11 @@ checks use only what the project already has installed; nothing is downloaded. D
 
 The diff detectors read every platform's files: test tampering, unfinished work, unknown
 packages, hidden text, agent permissions, CI workflows, repeated code, secrets, server and
-browser boundary, web security, endpoints, removed protection, things still used, hidden
-failures, async mistakes, generated files, data migrations, release impact, stack lock,
-accessibility, translations, hardcoded text, RTL and architecture layers.
+browser boundary, web security, what a visitor sends (followed to the query, the shell or the file
+where it does harm), endpoints, removed protection, things still used, hidden failures, async
+mistakes, generated files, data migrations, release impact, stack lock, accessibility,
+translations, hardcoded text, RTL and architecture layers. How they do on real projects is in
+[Evals](evals.md#the-checks-on-real-projects).
 
 ## The guard
 

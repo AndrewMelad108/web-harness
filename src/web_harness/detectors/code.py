@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import re
 
+from ..config.schema import LOCK_FILES
 from ..guard.globs import matches
-from ..redact import looks_like_secret
-from .base import MARKUP, DiffContext, FileChange, Finding, Severity
+from ..redact import has_real_token, looks_like_secret
+from .base import JS, MARKUP, DiffContext, FileChange, Finding, Severity
 from .facts import facts
 from .tampering import is_test
 
@@ -27,6 +28,13 @@ THEME_FILES = (
     "**/*.stories.*",
 )
 STYLES = (".css", ".scss", ".sass", ".less")
+KEY_START = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+KEY_LINE = re.compile(r"\s*(?:\\[nr])*[\"'`]?[A-Za-z0-9+/=]{40,}")
+# Files with invented data: for the tests, or to show how something is done.
+SAMPLES = re.compile(
+    r"(?:^|/)(?:_*(?:fixtures?|mocks?)_*|testdata|test[-_]\w+|examples?)/|"
+    r"\.(?:stories|mock|example|sample)\.|_test\.\w+$|\bexample[-_.]|[-_.]example\b|\.(?:mdx?|rst)$"
+)
 TAG_TEXT = re.compile(r">\s*([A-Za-z][A-Za-z ,.!?'’-]{2,}?)\s*</[A-Za-z]")
 TAG_ATTRIBUTE = re.compile(
     r"\s(?:placeholder|title|alt|label|aria-label)=\"([A-Z][A-Za-z ,.!?'’-]{2,})\""
@@ -81,14 +89,27 @@ def _physical(change: FileChange, text: str) -> bool:
     return bool(RTL_INLINE.search(text) or (in_style_block and RTL_CSS.search(text)))
 
 
+def _secret(change: FileChange, text: str, following: str) -> bool:
+    """Whether a line gives away a secret. A test or a guide has passwords that open nothing, and
+    a lock file has sums and versions."""
+    if len(text) >= 5000 or change.suffix == ".lock" or change.name in LOCK_FILES:
+        return False
+    if is_test(change.path) or SAMPLES.search(change.path):
+        return has_real_token(text)
+    if key := KEY_START.search(text):  # and not only the code that looks for one
+        return bool(KEY_LINE.match(text[key.end() :] or following))
+    return looks_like_secret(text, quoted=change.suffix in (*JS, ".py"))
+
+
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
     known = facts(ctx)
     for change in ctx.changes:
         if change.status == "D" or change.binary:
             continue
+        after = dict(change.added)
         for number, text in change.added:
-            if len(text) < 5000 and looks_like_secret(text):
+            if _secret(change, text, after.get(number + 1, "")):
                 findings.append(
                     Finding(
                         "secrets",
@@ -100,7 +121,9 @@ def detect(ctx: DiffContext) -> list[Finding]:
                         "to .env.example.",
                     )
                 )
-        if change.suffix not in (*MARKUP, *STYLES, ".ts", ".js") or is_test(change.path):
+        if change.suffix not in (*MARKUP, *STYLES, ".ts", ".js"):
+            continue
+        if change.built or is_test(change.path):
             continue
         theme_file = matches(change.path, THEME_FILES) is not None
         for number, text in change.added:

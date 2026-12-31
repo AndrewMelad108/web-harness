@@ -13,6 +13,7 @@ from typing import Any
 from .commands import options
 
 MANAGERS = frozenset({"npm", "yarn", "pnpm", "bun"})
+RUN = ("run", "run-script", "rum", "urn")
 # Programs that npx may run without asking: the project's own checkers and builders.
 SAFE_NPX = frozenset(
     {
@@ -131,6 +132,8 @@ _SOURCE = re.compile(
     r"find-links|pip-args|config-file)",
     re.IGNORECASE,
 )
+# npm, yarn, pnpm and bun know only these. `bun run cypress run --config-file x` tells Cypress.
+_NODE_SOURCE = re.compile(r"^--(?:reg|@?[^=]*:registry|userc|globalc|script-sh)", re.IGNORECASE)
 SOURCE_VARIABLE = re.compile(
     r"^(?:npm_config_(?:.*registry|userconfig|globalconfig|script_shell)|"
     r"(?:YARN|BUN_CONFIG|COREPACK_NPM|YARN_NPM)_REGISTRY|YARN_NPM_REGISTRY_SERVER|"
@@ -290,7 +293,7 @@ def unwrap(program: str, args: list[str]) -> tuple[str, list[str], str]:
         packages: list[str] = []
         safe = SAFE_NPX
         own = rest[: rest.index("--")] if "--" in rest else rest
-        if program in MANAGERS and (source := next(filter(_SOURCE.match, own), "")):
+        if program in MANAGERS and (source := next(filter(_NODE_SOURCE.match, own), "")):
             unknown = unknown or source
         words = manager_words(rest) if program in MANAGERS else rest
         leading: list[str] = []
@@ -360,6 +363,8 @@ def reason(program: str, args: list[str]) -> str | None:
         return why
     if program == "playwright" and first in ("install", "install-deps", "codegen", "open"):
         return f"`playwright {first}` downloads browsers or opens one."
+    if program == "playwright" and (shown := {"--headed", "--ui", "--debug"} & set(lowered)):
+        return f"`playwright {first} {min(shown)}` opens a browser on your screen."
     if program in ("cypress",) and first in ("open", "install"):
         return f"`cypress {first}` opens a browser or downloads it."
     if program in ("shadcn", "shadcn-ui") and first not in ("", "diff", "view", "search", "info"):
@@ -422,12 +427,33 @@ def never_ends(program: str, args: list[str]) -> bool:
     return "--watch" in lowered or "--watchall" in lowered or "--watch=true" in lowered
 
 
+def started(args: list[str]) -> list[tuple[str, list[str]]]:
+    """What yarn, pnpm or bun starts, with its arguments: `yarn vercel --prod` and also `yarn run
+    vercel --prod`. A script of package.json comes first; without one it is the program with that
+    name. Two answers when the first word can be the value of an option: `run --cwd web vercel`."""
+    words = manager_words(args)
+    if words[:1] and words[0] not in RUN:
+        return [(words[0], words[1:])]
+    found = []
+    may_be_a_value = False
+    for index, word in enumerate(words[1:], 2):
+        if word.startswith("-"):
+            may_be_a_value = "=" not in word
+            continue
+        if re.match(r"@?\w", word):
+            found.append((word, words[index:]))
+        if not may_be_a_value:
+            break
+        may_be_a_value = False
+    return found
+
+
 def script_name(program: str, args: list[str]) -> str:
     """The package.json script a package manager command runs, or ""."""
     rest = manager_words(args)
     if not rest:
         return ""
-    if rest[0] in ("run", "run-script", "rum", "urn"):
+    if rest[0] in RUN:
         return next(iter(options(rest[1:], "w", ("--workspace", "--filter"))[1]), "")
     if rest[0] in ("test", "t", "tst"):
         return "test"

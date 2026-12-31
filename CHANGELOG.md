@@ -7,6 +7,25 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- What a visitor sends is followed to the place where it does harm, in Python, JavaScript and
+  TypeScript: through variables, templates, helpers and functions in other files of the project,
+  to a query, a shell, `eval`, `pickle`, a template, a file, an address that the server opens, a
+  redirect, the page's HTML, a MongoDB operator or a regular expression. A value that the code
+  checks, cleans, passes through a schema or turns into a number on its way is left alone, and an
+  old hole is not told again. A value written into the text of an SQL query, and raw HTML that
+  nobody cleaned, are told wherever they come from. The new check is called `untrusted-input`.
+- Web security also finds: a signing secret in the code or as a default, a password that is hashed
+  with a fast function, compared as text or logged, a login cookie that scripts can read, CORS that
+  lets any site act as the visitor, a project folder that is served whole, Firebase rules that are
+  open to everybody, an archive unpacked without a filter, XML that can read files, `chmod 777`,
+  `hostname: '**'` for pictures, `dangerouslyAllowBrowser`, a service key behind a public prefix,
+  JSON in a `<script>` that is not escaped, `assert user.is_staff`, `CERT_NONE`, and
+  `@login_required` above `@app.route`, where it protects nothing.
+- A check that is async and that nobody waits for: `if (isAdmin(user))` is always true when
+  `isAdmin` gives back a promise. In Python the same with a coroutine.
+- `web-harness eval history` runs the checks on the last commits of your own project, each as a
+  change of its own, and says how often each check speaks up and how long it takes. No tokens. See
+  [Evals](docs/evals.md#your-own-project-web-harness-eval-history).
 - Setup asks first how you want to work: the guard and the checks only (the default on a new
   computer), or the whole team. Without the team it asks fewer questions, adds nothing to
   `AGENTS.md` or `CLAUDE.md`, and no later command brings the Lead's instructions back. Setting:
@@ -102,6 +121,36 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A login token saved in React Native's `AsyncStorage` is reported.
 
 ### Changed
+- The checks were measured on 48 large open source projects (119,000 files and their last commits),
+  on 27 apps with holes made on purpose and on 1,073 published security fixes, and corrected after
+  what they said there. A critical finding now stops 5.1% of the real commits, not 9.8%, and 42% of
+  the fixes are noticed when they are taken away again, not 14%. The numbers and their limits are in
+  [Evals](docs/evals.md#the-checks-on-real-projects).
+- Removed protection knows the checks that a project wrote itself, by the words in their names
+  (`checkAnyPermission`, `is_safe_url`, `sanitizeSvg`), and also sees a refusal (401, 403), a
+  protective header or cookie setting, and the owner in a query
+  (`where: { id, userId }` to `where: { id }`) that go away while their code stays.
+- Code that only moved, to another file or with another indent, is not reported as new.
+- Files that nobody writes by hand are not read: bundles, minified files, and libraries that
+  somebody copied into the project.
+- The same finding in many places is one line in the report, with the first five places.
+- A `raise NotImplementedError` is unfinished work only when it is all that a function does, or says
+  "not implemented yet". One in a base class, or for a value that is not supported, is not.
+- A webhook without a check of its sender is told only where events arrive, and not in the page
+  where a user keeps the own webhooks. `@prisma/client` in a client component is told only for
+  `PrismaClient`: in a browser the rest is harmless.
+- A web security warning is left out on a line where a linter's rule about the same is switched off
+  (`# noqa: S301`, `# nosec`). Switching a rule off is told by itself.
+- Languages that miss the same new texts are one finding. In a project where a service fills them
+  in later (Crowdin, Lokalise, Transifex, Weblate...), there is none.
+- A test that is deleted together with the code it checks, or that is left out on some computers
+  only (`skipIf`), is a warning, and one that moved to another file is nothing. A new snapshot next
+  to the old ones is nothing either.
+- The guard lets an agent delete what a build left behind (`rm -rf dist`, when git ignores it), and
+  asks you before `cp .env.example .env` when there is no `.env` yet. It used to refuse both.
+- The guard asks before `playwright test --headed`, `--ui` and `--debug`: they open a window.
+- The checks are quicker on large projects: `data-migration`, `repeated-code` and `unknown-package`
+  take less than a third of the time they took, on the same commits.
 - The guard answers about 20 ms sooner on each tool call (about 90 ms in place of 110 on a laptop):
   it loads less, and compiles only the path patterns that can match.
 - The documentation is easier to enter: a short README, an [index](docs/README.md) by what you
@@ -122,6 +171,26 @@ and the project uses [Semantic Versioning](https://semver.org/).
   less for it.
 
 ### Fixed
+- The guard judges a program behind `yarn run`, `pnpm run` or `bun run` like the program itself.
+  `yarn run vercel deploy --prod` and `bun run prisma migrate deploy` were allowed without asking.
+- More false alarms, found on 1,832 real commits:
+  - a password in a test, a fixture or a guide, the version in a lock file, `postgres:postgres@`,
+    `<password>` and the name of a value are not secrets; a real key in a test still is
+  - a `package.json` in a template, or one with its own lock file, is not blamed on the lock file of
+    the workspace, and a package that another part of the project has already is not new
+  - packages in `pyproject.toml` are read as TOML, so a keyword is not a package, and one that moved
+    from one requirements file to another is not new
+  - an environment variable that only a script for the CI or a tool's settings read is not one that
+    your servers need
+  - only a file with a number, a date or a hash in its name, or plain SQL, is a migration: not the
+    runner or the index next to them. An index on a table that the same migration makes blocks
+    nobody
+  - a pydantic `BaseModel` in `models.py` is not a Django table
+  - a new CI step with `continue-on-error` does not make an old one weaker
+- Line numbers are right in files with a form feed or another rare sign that Python takes for the
+  end of a line.
+- An old escape such as `"\d"` in a project's Python file no longer prints Python's own warning in
+  your terminal.
 - `web-harness zoho <name>` also moves the project's tickets to that server, as it does for Linear
   and Jira.
 - Web security and new environment variables are read in `.mts` and `.cts` files too, and the

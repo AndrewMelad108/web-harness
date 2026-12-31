@@ -59,7 +59,7 @@ flowchart TB
 | `tickets.py` | Where a project's tickets are, which server reads them, the ticket language and style, and the Lead's ticket rules. |
 | `accounts.py` | GitHub accounts: each project's commit identity, SSH key or token helper, in its own git config. |
 | `redact.py`, `debuglog.py` | Secret masking, and the local debug log. |
-| `evals/` | Golden tasks (`spec.py`), fresh fixture copies (`app.py`), gate evals with no agents (`gates.py`), agent evals with parts turned off (`runner.py`) and their tables (`report.py`). The tasks and fixture apps are in the repository's `evals/` folder. |
+| `evals/` | Golden tasks (`spec.py`), fresh fixture copies (`app.py`), gate evals with no agents (`gates.py`), the checks on a project's last commits (`history.py`), agent evals with parts turned off (`runner.py`) and their tables (`report.py`). The tasks and fixture apps are in the repository's `evals/` folder. |
 
 ## Files on disk
 

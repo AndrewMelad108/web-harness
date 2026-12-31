@@ -56,9 +56,10 @@ _CONSTANT = re.compile(r"^[A-Z][A-Z0-9_]*$")  # API_KEY: a reference, not a valu
 _DOTTED = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)+$")  # BuildConfig.API_KEY, it.token
 _FILE_NAME = re.compile(r"^[\w\-]+(?:\.[A-Za-z]{2,10})+$")  # local.properties
 _WORDS = re.compile(r"^[A-Za-z]+(?:[.:][A-Za-z]+)+$")  # auth.AccessToken: a name, not a value
-_ANY_PASSWORD = re.compile(r"(?i)^(?:pass|password|passwd|pwd|secret)@?$")  # user:pass@host
+_ANY_PASSWORD = re.compile(r"(?i)^(?:pass|password|passwd|pwd|secret|\*+|x+)@?$")  # user:pass@host
 # postgres://me:[YOUR-PASSWORD]@host: a place to fill in. A real password has "[" escaped there.
-_TO_FILL_IN = re.compile(r"^\[[A-Za-z][A-Za-z_\-]*\]@?$")
+_TO_FILL_IN = re.compile(r"^(?:\[[A-Za-z][A-Za-z_\-]*\]|<[A-Za-z][A-Za-z_\-]*>|redacted)@?$", re.I)
+_SAME_AS_USER = re.compile(r"^://([^:/\s]+):\1@$")  # postgres:postgres@localhost
 # "token-123" in a test. Only for tokens: a computer makes them, but a person may well choose
 # "password-123".
 _NUMBERED_TOKEN = re.compile(
@@ -67,6 +68,14 @@ _NUMBERED_TOKEN = re.compile(
 )
 _PLACEHOLDER = re.compile(
     r"(?i)changeme|change_me|your[_\-]|example|placeholder|dummy|sample|xxxx|redacted|<[^>]*>"
+)
+# encryptedPrivateKey, npm:2.25.8: the name of a value, and the version of a package.
+_NAME = re.compile(r"^[A-Za-z][a-z]+(?:[A-Z][a-z]+)+$")
+_VERSION = re.compile(r"^(?:[a-z]+:)?[~^<>=v]*\d+\.\d+[\w.+\-]*$")
+_ALPHABET = re.compile(r"(?i)abcdefgh.*(?:tuvw|wxyz)")  # the letters to make a token from
+# Nobody gets a key with the alphabet or with one letter many times in it.
+_INVENTED = re.compile(
+    r"(?i)0123456|1234567|abcdefg|zyxwvu|(.)\1{5}|fake|test|example|dummy|sample|mock|placeholder"
 )
 
 
@@ -95,6 +104,8 @@ def _strong(value: str) -> bool:
         return False
     if _FILE_NAME.match(text) or _WORDS.match(text) or _PLACEHOLDER.search(text):
         return False
+    if _NAME.match(text) or _VERSION.match(text) or _ALPHABET.search(text) or not text.isascii():
+        return False
     if _NUMBERED_TOKEN.match(text):
         return False
     has_digit = any(c.isdigit() for c in text)
@@ -113,11 +124,40 @@ def _mask_assignment(match: re.Match[str]) -> str:
 
 _AUTH_HEADER = _SECRET_PATTERNS[-2][0]
 _URL_PASSWORD = _SECRET_PATTERNS[-1][0]
+_KNOWN_FORMATS = len(_SECRET_PATTERNS) - 3  # not a JWT, a header or a URL: a test invents those
 
 
-def looks_like_secret(line: str) -> bool:
+# A line without one of these cannot match. Looking for a text is much quicker than a pattern.
+_HINTS = (
+    *("key", "token", "secret", "passw", "passphrase", "credential", "bearer", "basic", "://"),
+    *("sk-", "sk_", "rk_", "whsec_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    *("akia", "asia", "aiza", "xox", "glpat-", "npm_", "eyj"),
+)
+
+
+def _may_hold_one(line: str) -> bool:
+    small = line.lower()
+    return any(hint in small for hint in _HINTS)
+
+
+def has_real_token(line: str) -> bool:
+    """Whether a line holds a key in the format of a known service that is not an invented one.
+    A test is full of invented passwords, and a real key in it is still a leak."""
+    if not _may_hold_one(line):
+        return False
+    return any(
+        not _INVENTED.search(match[0]) and ("BEGIN" not in match[0] or len(match[0]) > 200)
+        for pattern, _ in _SECRET_PATTERNS[:_KNOWN_FORMATS]
+        for match in pattern.finditer(line)
+    )
+
+
+def looks_like_secret(line: str, *, quoted: bool = False) -> bool:
     """High-confidence check for one line of code or config: known token formats, or a
-    literal that looks like a credential assigned to a key named like one."""
+    literal that looks like a credential assigned to a key named like one. In code a literal is
+    ``quoted``: what stands there without quotes is an expression."""
+    if not _may_hold_one(line):
+        return False
     for pattern, _ in _SECRET_PATTERNS:
         for match in pattern.finditer(line):
             found = match.group(0)
@@ -131,10 +171,14 @@ def looks_like_secret(line: str) -> bool:
                 password = found.split(":")[-1]
                 if password.startswith(("$", "{", "%")) or _ANY_PASSWORD.match(password):
                     continue  # https://${user}:${token}@host reads the values from elsewhere
-                if _TO_FILL_IN.match(password):
+                if _TO_FILL_IN.match(password) or _SAME_AS_USER.match(found):
                     continue
             return True
-    return any(_strong(m.group("value")) for m in _ASSIGNMENT.finditer(line))
+    return any(
+        _strong(match["value"])
+        for match in _ASSIGNMENT.finditer(line)
+        if not quoted or match["value"][0] in "\"'"
+    )
 
 
 def redact(text: str, *, emails: bool = False) -> str:

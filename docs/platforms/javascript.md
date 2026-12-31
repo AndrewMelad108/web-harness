@@ -74,12 +74,19 @@ They read the lines a change adds, for zero tokens:
   component, a secret behind a public prefix (`NEXT_PUBLIC_`, `VITE_`...), a server action
   that neither checks the user nor its input, a whole page turned into a client component,
   SvelteKit's `$env/static/private` in browser code.
-- **Web security**: raw HTML (`dangerouslySetInnerHTML`, `v-html`, `{@html}`, `innerHTML`),
-  Angular's `bypassSecurityTrust…`, `eval`, SQL and shell commands built from values, login
-  tokens in `localStorage` or React Native's `AsyncStorage`, `postMessage` to any site, open
-  redirects, a file path or an address taken from the request, tokens made with `Math.random`,
-  a login token accepted without a signature, objects merged key by key (`__proto__`), CORS
-  `*`, weak cookies and content policies, TLS checks turned off.
+- **From the visitor to the harm**: a value from the request, followed through variables,
+  helpers and the project's own files to the place where it does harm: a query, a shell, `eval`,
+  a file, an address that the server opens, a redirect, the page's HTML, a MongoDB operator or a
+  regular expression. It knows Express, Fastify, Koa, Hono, NestJS, Next.js, Remix, SvelteKit,
+  Nuxt, Astro, tRPC, GraphQL and Socket.IO. A value that the code checks against a list, passes
+  through a schema, cleans or turns into a number on its way is fine. A value written into the
+  text of an SQL query, and raw HTML that nobody cleaned, are told wherever they come from.
+- **Web security**: what one line can show: `v-html` and `{@html}`, `eval`, a signing secret in
+  the code, a login token accepted without a signature or kept in `localStorage`, passwords
+  hashed with a fast function or written to the log, tokens made with `Math.random`, a login
+  cookie that scripts can read, CORS `*` with credentials, a whole project folder served as
+  files, content policies and TLS checks turned off, objects merged key by key (`__proto__`),
+  `postMessage` to any site, a service key behind a public prefix, open Firebase rules.
 - **Data**: a Prisma, Drizzle or TypeORM schema change without its migration, a migration
   that drops data, a changed key in `localStorage`.
 - **Endpoints**: `userId` taken from the request and compared with nothing, a whole body that is
@@ -91,8 +98,9 @@ They read the lines a change adds, for zero tokens:
   variable that the documents or the CI still name.
 - **Hidden failures**: a request whose `catch` gives back `[]`, `{}` or `null`. A default for
   `JSON.parse` or `res.json()` is fine.
-- **Async**: `forEach(async ...)`, `filter(async ...)`, `new Promise(async ...)`, and a listener,
-  `setInterval` or `WebSocket` in a component that nothing stops.
+- **Async**: a check that is async and that nobody waits for (`if (isAdmin(user))`, which is
+  always true), `forEach(async ...)`, `filter(async ...)`, `new Promise(async ...)`, and a
+  listener, `setInterval` or `WebSocket` in a component that nothing stops.
 - **Generated files**: an edit in a file whose first lines say that a program writes it.
 - **Unfinished work**: a comment where the rest of the code was, `debugger`, "not implemented",
   made-up data "for now", filler text and placeholder pictures.

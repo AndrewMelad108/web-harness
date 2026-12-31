@@ -28,10 +28,15 @@ PY_OWNER = re.compile(
 )
 WRITES = r"(?:create|update|insert|upsert|save|insertOne|updateOne|updateMany|insertMany|" \
     r"findByIdAndUpdate|findOneAndUpdate|assign|values|set|build)"  # fmt: skip
+THE_BODY = BODY.replace("(?:body|query)", "body")
+# Between the brackets of the call itself: in `create(clean(req.body))` something looks at it first,
+# and `api.users.create(req, req.body)` gives the request to a function that can.
 WHOLE_BODY = re.compile(
-    rf"\bdata\s*:\s*{BODY}\s*[,)}}]|\b{WRITES}\([^;]*(?:\.\.\.|[(,]\s*){BODY}\s*[,)}}]|"
-    rf"\bnew [A-Z]\w*\(\s*{BODY}\s*\)"
+    rf"\bdata\s*:\s*{BODY}\s*[,)}}]|\b{WRITES}\(\s*{BODY}\s*[,)]|"
+    rf"\b{WRITES}\((?!\s*(?:req|request|ctx|c)\s*,)(?:[^;()]|\([^()]*\))*(?:\.\.\.|,\s*)"
+    rf"{THE_BODY}\s*[,)}}]|\bnew [A-Z]\w*\(\s*{BODY}\s*\)"
 )
+SIGNS = re.compile(r"\bcreate(?:Hmac|Hash|Sign|Verify)\(")  # `.update(req.body)` saves nothing
 PY_WHOLE_BODY = re.compile(
     r"\*\*\s*(?:request\.(?:data|POST|json|form)|request\.get_json\(\)|await request\.json\(\))|"
     r"\bfor\s+\w+\s*,\s*\w+\s+in\s+request\.(?:data|POST|json)\.items\(\)"
@@ -47,6 +52,12 @@ PY_LEAKED_ERROR = re.compile(
     r"\b(?:Response|JsonResponse|HttpResponse|JSONResponse|jsonify|HTTPException)\([^#]*"
     r"\btraceback\.format_exc\(|\breturn\b[^#]*\btraceback\.format_exc\("
 )
+# What is called `error` can also be a text of the code, so somebody must catch it first.
+CAUGHT = re.compile(
+    r"\bcatch\s*\(\s*error\b|\.catch\(\s*(?:async\s*)?(?:function\s*)?\(?\s*error\b|"
+    r"\(\s*error\b[^()=]*,\s*\w+"  # `(error, req, res) =>`
+)
+FAR = 30  # lines above, where an error is caught
 WEBHOOK_PATH = re.compile(r"webhook|stripe-?events?", re.I)
 WEBHOOK_ROUTE = re.compile(
     r"\.(?:post|all)\(\s*['\"`][^'\"`]*webhook|^\s*(?:async\s+)?def\s+\w*webhook\w*\(\s*request",
@@ -55,6 +66,23 @@ WEBHOOK_ROUTE = re.compile(
 HANDLER = re.compile(
     r"^\s*export\s+(?:async\s+)?(?:function|const)\s+POST\b|^\s*export default\b|"
     r"\.post\(|^\s*(?:async\s+)?def\s+post\(|@\w+\.post\("
+)
+WEBHOOK_HANDLER = re.compile(
+    r"^\s*export\s+(?:async\s+)?(?:function|const)\s+POST\b|\.post\(\s*['\"`]|"
+    r"^\s*(?:async\s+)?def\s+post\(|^\s*@Post\("
+)
+DEFAULT_HANDLER = re.compile(r"^\s*export default\b(?!\s+(?:abstract\s+)?class\b)")
+API_FILE = re.compile(r"(?:^|/)(?:pages|server)/api/")
+READS_EVENT = re.compile(
+    r"\bbody\b|\.(?:json|text)\(|\brawBody\b|\bpayload\b|@Body\b|readBody|readRawBody|"
+    r"request\.(?:data|POST|get_json)|\bfunction\s+webhook",
+    re.I,
+)
+# Who asks for a login is no stranger: the page where a user keeps the own webhooks.
+ASKS_LOGIN = re.compile(
+    r"session|\bauth\w*\(|auth(?:enticate|orize)|require\w*(?:user|auth|login)|current_?user|"
+    r"permission|login_required|protected|\bwithAuth",
+    re.I,
 )
 CHECKS_SENDER = re.compile(
     r"signature|constructEvent|hmac|svix|timingSafeEqual|compare_digest|verif|secret|"
@@ -120,6 +148,14 @@ def _compared(text: str, line: int, name: str) -> bool:
     )
 
 
+def _is_caught(text: str, line: int, answer: str) -> bool:
+    """Whether the error in this answer is one that something threw."""
+    if not re.search(r"\berror\b", answer) or re.search(r"\.stack\b|\b5\d\d\b", answer):
+        return True
+    above = "\n".join(text.splitlines()[max(0, line - 1 - FAR) : line])
+    return bool(CAUGHT.search(above))
+
+
 def _owner(change: FileChange, line: int, name: str) -> Finding:
     return _finding(
         change,
@@ -146,9 +182,10 @@ def _scripts(change: FileChange, text: str) -> list[Finding]:
             name = match[1]
         if name and not _compared(text, number, name):
             findings.append(_owner(change, number, name))
-        if WHOLE_BODY.search(line) or named and saved.search(line):
+        before = "\n".join(text.splitlines()[max(0, number - 4) : number])
+        if (WHOLE_BODY.search(line) or named and saved.search(line)) and not SIGNS.search(before):
             findings.append(_finding(change, number, *SAVED))
-        if LEAKED_ERROR.search(line):
+        if LEAKED_ERROR.search(line) and _is_caught(text, number, line):
             findings.append(_finding(change, number, *LEAKED))
     return findings
 
@@ -167,11 +204,18 @@ def _python(change: FileChange, text: str) -> list[Finding]:
 
 
 def _webhook(change: FileChange, text: str) -> list[Finding]:
-    if CHECKS_SENDER.search(text):
+    if CHECKS_SENDER.search(text) or ASKS_LOGIN.search(text) or not READS_EVENT.search(text):
         return []
     own = WEBHOOK_PATH.search(change.path)
+    api = own and API_FILE.search(change.path)
     for number, line in change.added:
-        if WEBHOOK_ROUTE.search(line) or own and HANDLER.search(line):
+        if (
+            WEBHOOK_ROUTE.search(line)
+            or own
+            and WEBHOOK_HANDLER.search(line)
+            or api
+            and DEFAULT_HANDLER.search(line)
+        ):
             return [
                 _finding(
                     change,
@@ -209,7 +253,7 @@ def _login(ctx: DiffContext, change: FileChange, text: str) -> list[Finding]:
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         text = change.new_text
         if not text or not change.added or is_test(change.path):
             continue

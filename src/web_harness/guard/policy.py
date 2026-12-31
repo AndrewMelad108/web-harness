@@ -164,6 +164,12 @@ IN_PLACE = {
     "gawk": "FvfieE",
 }  # fmt: skip
 REMOVERS = {"rm", "unlink", "shred"}
+# `cp .env.example .env`: the names of both files, and the options that change nothing about it.
+AN_EXAMPLE = re.compile(
+    r"(?:^|/)\.env[\w.-]*[._-](?:example|sample|template|dist|defaults?)$", re.I
+)
+AN_ENV_FILE = re.compile(r"(?:^|/)(?:\.env(?:\.[\w-]+)*|\.dev\.vars)$")
+NO_CLOBBER = frozenset({"-n", "--no-clobber"})
 DISK_TOOLS = frozenset(
     {"mkfs", "diskutil", "fdisk", "format", "sfdisk", "cfdisk", "gdisk", "sgdisk", "parted",
      "wipefs", "mkswap", "blkdiscard"}
@@ -221,13 +227,13 @@ HARNESS_COMMANDS = frozenset(
      "config", "debug", "coexist", "uninstall", "git-credential"}
 )  # fmt: skip
 HARNESS_VALUES = frozenset(
-    {"--about", "--base", "--budget", "--by", "--card", "--column", "--custom", "--days", "--depth",
-     "--dir", "--email", "--env", "--format", "--from", "--header", "--host", "--key", "--language",
-     "--last", "--login", "--message", "--name", "--native", "--note", "--notes", "--on-dirty",
-     "--out", "--port", "--pr", "--profile", "--provider", "--reason", "--repeat", "--request",
-     "--run", "--scope", "--secret-env", "--server", "--setup", "--size", "--ssh-key", "--task",
-     "--title", "--to", "--tool", "--type", "--url", "--username", "--variant", "--viewport",
-     "--wait"}
+    {"--about", "--base", "--budget", "--by", "--card", "--column", "--commits", "--custom",
+     "--days", "--depth", "--dir", "--email", "--env", "--format", "--from", "--header", "--host",
+     "--key", "--language", "--last", "--login", "--message", "--name", "--native", "--note",
+     "--notes", "--on-dirty", "--out", "--port", "--pr", "--profile", "--provider", "--reason",
+     "--repeat", "--request", "--run", "--scope", "--secret-env", "--server", "--setup", "--size",
+     "--ssh-key", "--task", "--title", "--to", "--tool", "--type", "--url", "--username",
+     "--variant", "--viewport", "--wait"}
 )  # fmt: skip
 INSTALLERS = {"pipx": {"install", "reinstall", "upgrade", "inject", "uninstall"}}
 INSTALLERS["brew"] = {"install", "reinstall", "upgrade", "uninstall", "tap"}
@@ -434,7 +440,8 @@ class Policy:
             return f"{rel} holds files that configure the agents and their guard."
         return None
 
-    def check_edit(self, path: str) -> Decision:
+    def check_edit(self, path: str, gone: bool = False) -> Decision:
+        """Whether an agent may change this file; with `gone`, whether it may delete it."""
         rel = self.relative(path)
         if rel is None:
             if self._in_temp(path):
@@ -446,7 +453,8 @@ class Policy:
             return _deny(reason)
         if self.role in READ_ONLY_ROLES:
             return _deny(f"The {self.role} role is read-only.")
-        if (rule := matches(rel, self.generated)) is not None:
+        rule = matches(rel, self.generated)
+        if rule is not None and not (gone and self._is_left_over(rel)):
             return _deny(f"{rel} is generated ({rule}). Change the source it is built from.")
         if matches(rel, LOCK_FILES):  # a hand edit breaks or poisons them
             return _deny(
@@ -465,7 +473,11 @@ class Policy:
     def check_command(self, command: str) -> Decision:
         parsed = parse(command)
         folders, lost = self._folders(parsed.segments)
-        read = self._read_words(self._named(parsed), folders)
+        words = self._named(parsed)
+        made = [] if lost else self._made_from_example(parsed, folders)
+        for word in made:
+            words.remove(word)
+        read = self._read_words(words, folders)
         if read is not None:
             return read
         segments = [layer for segment in parsed.segments for layer in self._layers(segment)]
@@ -476,13 +488,20 @@ class Policy:
             return _deny("Piping a download into an interpreter is not allowed.")
         decisions: list[Decision] = []
         written: list[str] = list(parsed.redirect_targets)
+        deleted: list[str] = []
         for segment in segments:
             decisions.append(self._segment(segment, command))
-            written += self._written(segment)
+            (deleted if segment.program in REMOVERS else written).extend(self._written(segment))
         for target in written:
-            decisions += self._writes(target, folders, lost, command)
+            if target in made:
+                made.remove(target)
+                decisions.append(self._from_example(target, command))
+            else:
+                decisions += self._writes(target, folders, lost, command)
+        for target in deleted:
+            decisions += self._writes(target, folders, lost, command, gone=True)
         decisions += self._swept(segments, folders)
-        run = self._run(parsed, segments, written, folders, command)
+        run = self._run(parsed, segments, [*written, *deleted], folders, command)
         decisions += self._inline(parsed, folders, run)
         for segment in segments:
             decisions += self._started(segment, folders, run)
@@ -720,6 +739,25 @@ class Policy:
             found += [start + name for name in names if secret_rule(start + name, self.secrets)]
         return found
 
+    def _is_left_over(self, rel: str) -> bool:
+        """Whether a build makes this generated file or folder again: git does not keep it."""
+        return self._kept is not None and rel.lower() not in self._kept
+
+    @cached_property
+    def _kept(self) -> frozenset[str] | None:
+        """The files that git keeps, with their folders; None when git does not say."""
+        from ..core import snapshot  # here: most tool calls never need it
+
+        listed = snapshot.git(self.root, "ls-files", "-z", check=False)
+        if not listed.ok:
+            return None
+        names = [name for name in listed.stdout.lower().split("\0") if name]
+        return frozenset(
+            "/".join(parts[:end])
+            for parts in (name.split("/") for name in names)
+            for end in range(1, len(parts) + 1)
+        )
+
     @cached_property
     def _ignored(self) -> list[str]:
         try:
@@ -819,7 +857,39 @@ class Policy:
                             return _deny(f"The command touches a secret: {reason}")
         return None
 
-    def _writes(self, word: str, folders: list[Path], lost: bool, raw: str) -> list[Decision]:
+    def _made_from_example(self, parsed: ParsedCommand, folders: list[Path]) -> list[str]:
+        """The files that `cp .env.example .env` makes, when no secret can be read or lost: there
+        is no such file yet, or `-n` leaves it as it is."""
+        made = []
+        for segment in parsed.segments:
+            if segment.program != "cp" or self.role in READ_ONLY_ROLES:
+                continue
+            found, others = options(segment.args)
+            names = {name for name, _ in found}
+            if len(others) != 2 or not names <= {*NO_CLOBBER, "-v", "-p"}:
+                continue
+            source, target = others
+            if any(_is_open(word) or getattr(word, "glob", False) for word in others):
+                continue
+            if not AN_EXAMPLE.search(source) or not AN_ENV_FILE.search(target):
+                continue
+            places = [self._at(folder, target) for folder in folders]
+            if any(self._secret(self._at(folder, source)) for folder in folders) or any(
+                self.relative(place) is None or os.path.lexists(place) and not names & NO_CLOBBER
+                for place in places
+            ):
+                continue
+            made.append(target)
+        return made
+
+    @staticmethod
+    def _from_example(target: str, raw: str) -> Decision:
+        why = "Agents never read a secret or fill one in: the values in it are yours."
+        return _ask(f"This makes {target} from its example. {why}", "command", raw)
+
+    def _writes(
+        self, word: str, folders: list[Path], lost: bool, raw: str, gone: bool = False
+    ) -> list[Decision]:
         """What the policy says about a file the command writes or deletes."""
         if not word or NOWHERE.match(word):
             return []
@@ -832,10 +902,10 @@ class Policy:
         if _is_open(word) or lost and relative:
             unknown = _ask("Which file it changes is only known when it runs.", "command", raw)
             place = start.rsplit("/", 1)[0] if "/" in start else ""
-            known = [self.check_edit(self._at(folder, place)) for folder in folders if place]
+            known = [self.check_edit(self._at(folder, place), gone) for folder in folders if place]
             return [unknown, *(d for d in known if d.verdict == Verdict.DENY)]
         names = (name for folder in folders for name in self._names(folder, word))
-        return [self.check_edit(name) for name in dict.fromkeys(names)]
+        return [self.check_edit(name, gone) for name in dict.fromkeys(names)]
 
     def _written(self, segment: Segment) -> list[str]:
         """The files a command writes, from its own arguments."""
@@ -919,14 +989,21 @@ class Policy:
         """The command, and the program that really runs behind `uv run`, `pnpm exec`..."""
         layers = [segment]
         program, args, _ = outside.unwrap(segment.program, segment.args)
-        if program in ("yarn", "pnpm", "bun"):  # `pnpm vercel` runs vercel
-            name = outside.script_name(program, args)
-            words = outside.manager_words(args)
-            if words and words[0] == name and not outside.scripts_named(self.packages, name):
-                program, args = name.lower(), words[1:]
-        if program != segment.program:
-            layers.append(replace(segment, program=program, args=args, behind=True))
-        return layers
+        behind = self._behind(program, args)
+        if program != segment.program and not behind:
+            behind = [(program, args)]
+        return layers + [
+            replace(segment, program=name, args=rest, behind=True) for name, rest in behind
+        ]
+
+    def _behind(self, program: str, args: list[str]) -> list[tuple[str, list[str]]]:
+        """The program that `pnpm vercel` or `bun run vercel` runs, unless it is a script."""
+        found = []
+        for name, rest in outside.started(args) if program in ("yarn", "pnpm", "bun") else ():
+            if outside.scripts_named(self.packages, name):
+                break
+            found.append((name.lower(), rest))
+        return found
 
     def _segment(self, segment: Segment, raw: str, body: bodies.Body | None = None) -> Decision:
         """One command by itself. `body` is the script that it stands in, if any."""
@@ -1033,6 +1110,9 @@ class Policy:
             return _ask(f"This downloads and runs a package: `{unknown}`.", "command", raw)
         if inner not in outside.MANAGERS or depth > 3:
             return None
+        for name, more in self._behind(inner, rest):
+            if judged := self._web_command(name, more, raw, depth + 1, ends):
+                return judged
         endless = []
         for name in braces(outside.script_name(inner, rest)):
             packages = outside.scripts_named(self.packages, name) if name else []
@@ -1286,7 +1366,7 @@ class Policy:
                 continue  # its files are judged by _script_writes
             if self.relative(target) is None and not self._in_temp(target):
                 return _deny(f"{target} is outside the project.")
-            decision = self.check_edit(target)
+            decision = self.check_edit(target, gone=True)
             if not decision.allowed:
                 return decision
         return ALLOW

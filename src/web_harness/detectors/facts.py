@@ -18,9 +18,30 @@ I18N_PACKAGES = re.compile(
 )
 TOKEN_FILES = re.compile(
     r"(?:^|/)(?:tailwind\.config\.\w+|components\.json|tokens?(?:/|\.\w+$)|theme(?:/|\.\w+$)|"
-    r"_?variables\.(?:scss|sass|less|css)$|design-system/)"
+    r"_?variables\.(?:scss|sass|less|css)$|design-system/)",
+    re.M,
 )
-SKIP = re.compile(r"(?:^|/)(?:node_modules|dist|build|vendor|\.next)/")
+LOCALE_FILE = re.compile(
+    r"/([\w-]+)/LC_MESSAGES/|(?:^|/)(?:locales?|i18n|lang|messages)/([\w-]+)\.\w+$", re.M
+)
+SKIPPED = ("node_modules/", "dist/", "build/", "vendor/", ".next/")
+
+
+def _skipped(paths: list[str]) -> set[str]:
+    """The paths in folders of tools. One search in all of them is much quicker than one in each."""
+    listing = "\n".join(paths)
+    found = set()
+    for folder in SKIPPED:
+        at = listing.find(folder)
+        while at >= 0:
+            end = listing.find("\n", at)
+            end = len(listing) if end < 0 else end
+            if at == 0 or listing[at - 1] in "/\n":
+                found.add(listing[listing.rfind("\n", 0, at) + 1 : end])
+                at = listing.find(folder, end)
+            else:
+                at = listing.find(folder, at + 1)
+    return found
 
 
 @dataclass
@@ -32,7 +53,29 @@ class Facts:
         """Every path of the project after the change."""
         gone = {c.path for c in self.ctx.changes if c.status == "D"}
         here = set(self.ctx.base_files) | {c.path for c in self.ctx.changes}
-        return sorted(p for p in here - gone if not SKIP.search(p))
+        paths = sorted(here - gone)
+        skipped = _skipped(paths)
+        return [p for p in paths if p not in skipped] if skipped else paths
+
+    @cached_property
+    def _by_name(self) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for path in self.files:
+            found.setdefault(path.rsplit("/", 1)[-1], []).append(path)
+        return found
+
+    def named(self, *names: str) -> list[str]:
+        """The files with one of these names, in any folder."""
+        return sorted(path for name in names for path in self._by_name.get(name, ()))
+
+    def names_like(self, pattern: re.Pattern[str]) -> list[str]:
+        """The files whose whole name has this form, in any folder."""
+        return self.named(*(name for name in self._by_name if pattern.fullmatch(name)))
+
+    @cached_property
+    def _listing(self) -> str:
+        """The paths as one text: one search in it is much quicker than one in each path."""
+        return "\n".join(self.files)
 
     def text(self, path: str) -> str:
         for change in self.ctx.changes:
@@ -50,8 +93,7 @@ class Facts:
     @cached_property
     def manifests(self) -> str:
         """Every package.json, joined."""
-        found = [p for p in self.files if p.rsplit("/", 1)[-1] == "package.json"]
-        return "\n".join(text for _, text in self.texts(found[:40]))
+        return "\n".join(text for _, text in self.texts(self.named("package.json")[:40]))
 
     @cached_property
     def locales(self) -> set[str]:
@@ -59,10 +101,7 @@ class Facts:
         from ..platforms.js.project import locale_of
 
         found = {locale_of(p) for p in self.files if p.endswith(".json")}
-        found |= {m.group(1) for p in self.files if (m := re.search(r"/([\w-]+)/LC_MESSAGES/", p))}
-        for path in self.files:
-            if match := re.search(r"(?:^|/)(?:locales?|i18n|lang|messages)/([\w-]+)\.\w+$", path):
-                found.add(match.group(1))
+        found |= {one or other for one, other in LOCALE_FILE.findall(self._listing)}
         return {re.split(r"[-_]", name)[0].lower() for name in found if name}
 
     @cached_property
@@ -78,7 +117,7 @@ class Facts:
         """The project keeps its colours in one place."""
         if '"tailwindcss"' in self.manifests:
             return True
-        return any(TOKEN_FILES.search(p) for p in self.files)
+        return bool(TOKEN_FILES.search(self._listing))
 
 
 _LANGUAGES = RTL_LANGUAGES | frozenset(

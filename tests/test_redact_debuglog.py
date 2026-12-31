@@ -78,8 +78,33 @@ class RedactTests(unittest.TestCase):
             "'postgresql://postgres.[TENANT_ID]:[YOUR-DATABASE-PASSWORD]@localhost:6543/db'",
             "token: 'token-123',",
             'api_key = "test-api-key-1"',
+            "clone('https://***:***@example.com/repo.git')",
+            'resetPrivateKey: "encryptedPrivateKey",',
+            '"@medusajs/api-key": "npm:2.25.8"',
+            "DATABASE_URL=postgres://postgres:postgres@localhost:5432/mydb",
+            '"MONGO_URL": "mongodb://<db_username>:<db_password>@<db_host>/<db_name>"',
+            'TOKEN_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"',
+            '"setup_token_docs_link": "Kubernetesやその他の環境での確認方法",',
         ):
             self.assertFalse(looks_like_secret(line), line)
+
+    def test_in_code_a_secret_has_quotes(self) -> None:
+        from web_harness.redact import looks_like_secret
+
+        self.assertTrue(looks_like_secret('const token = "a8f5f167f44f4964e6c998d"', quoted=True))
+        for line in ("let token = loginBody.data!.refresh_token2!;", "token = link?.token ?? id1"):
+            self.assertFalse(looks_like_secret(line, quoted=True), line)
+
+    def test_a_real_key_is_not_an_invented_one(self) -> None:
+        from web_harness.redact import has_real_token
+
+        self.assertTrue(has_real_token("key = 'ghp_" + "h7Kq2mZx9RtLw4Vb8NcY3sPdJf6GaE1uQoTi'"))
+        for line in (
+            "key = 'ghp_" + "1234567890abcdefghijklmnopqrstuvwxyz'",
+            'password = "Owner-pass-8842!"',
+            "AKIA" + "IOSFODNN7EXAMPLE",
+        ):
+            self.assertFalse(has_real_token(line), line)
 
     def test_private_keys_and_urls(self) -> None:
         key = "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"

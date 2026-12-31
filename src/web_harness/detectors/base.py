@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path
 
 from ..core import snapshot
@@ -17,6 +19,19 @@ JS = (*SCRIPTS, ".vue", ".svelte", ".astro")
 MARKUP = (".tsx", ".jsx", ".vue", ".svelte", ".astro", ".html")
 MAX_TEXT_BYTES = 1024 * 1024
 LONG_LINE = 2000  # characters: a longer line was written by a tool, not by a person
+# What a build tool calls its files: `app.min.js`, `assets/index-BZri4PDu.js`.
+BUILT_NAME = re.compile(
+    r"\.min\.\w+$|(?:^|/)(?:assets|static|dist|chunks)/(?:[^/]+/)*[\w.-]+[-.]"
+    r"(?=[\w-]*\d)[\w-]{8}\.(?:m?js|css)$"
+)
+# A library that somebody copied into the project: by its folder, or by the name and the version
+# at its top. A folder `vendor` alone can also be the part of a shop where people sell.
+LIBRARY_PLACE = re.compile(
+    r"(?:^|/)(?:static|public|assets|js|javascripts?|css)/(?:[^/]+/)*vendors?/|"
+    r"(?:^|/)(?:third[_-]?party|bower_components|node_modules)/"
+)
+BUNDLED = "__webpack_require__("
+LIBRARY_TEXT = re.compile(r"\A\s*/\*[\w\s.*!()-]{2,150}?\bv?\d+\.\d+(?:\.\d+)?\b")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -33,6 +48,15 @@ def json_object(text: str | None) -> dict:
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines as git and an editor count them. `splitlines` also ends a line at a form feed
+    and at a few other signs, and then every number after it is wrong."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
 
 
 @dataclass
@@ -67,6 +91,21 @@ class FileChange:
     def suffix(self) -> str:
         return Path(self.path).suffix.lower()
 
+    @cached_property
+    def built(self) -> bool:
+        """Whether a tool made this file out of others, such as a bundle, or it is a library of
+        other people. Nobody reads it, and nobody mends it by hand."""
+        if self.suffix not in (*SCRIPTS, ".css"):
+            return False
+        if BUILT_NAME.search(self.path) or LIBRARY_PLACE.search(self.path):
+            return True
+        text = self.new_text or self.old_text
+        if text is None:  # too large to read
+            text = "\n".join(line for _, line in self.added or self.removed)
+        if len(text) > 1000 and len(text) > 200 * (text.count("\n") + 1) or BUNDLED in text:
+            return True
+        return self.suffix in (".js", ".css") and bool(LIBRARY_TEXT.match(text))
+
     def added_text(self) -> str:
         return "\n".join(text for _, text in self.added)
 
@@ -80,6 +119,24 @@ class FileChange:
         ]
 
 
+Lines = list[tuple[int, str]]
+
+
+def places(change: FileChange) -> list[tuple[Lines, Lines]]:
+    """The places of a change, from top to bottom: the lines taken out and the lines put in."""
+    found: dict[int, tuple[Lines, Lines]] = {}
+    for side, lines in enumerate((change.removed, change.added)):
+        for index, (number, text) in enumerate(lines):
+            # Lines with the same number of kept lines above them stand in one place.
+            found.setdefault(number - index, ([], []))[side].append((number, text))
+    return [found[kept] for kept in sorted(found)]
+
+
+def _bare(lines: Lines) -> Lines:
+    """The lines without their spaces, and without the empty ones."""
+    return [(number, bare) for number, text in lines if (bare := "".join(text.split()))]
+
+
 @dataclass
 class DiffContext:
     root: Path
@@ -91,6 +148,47 @@ class DiffContext:
 
     def find(self, predicate: Callable[[FileChange], bool]) -> list[FileChange]:
         return [c for c in self.changes if predicate(c)]
+
+    @cached_property
+    def written(self) -> list[FileChange]:
+        """The changes in files that people write, so without bundles."""
+        return [change for change in self.changes if not change.built]
+
+    @cached_property
+    def moved(self) -> set[tuple[str, int]]:
+        """The added lines, as (file, number), that were in the project before. In the same place
+        only their indent is new. In another one, or in another file, the line next to them came
+        along: one line alone, such as `@csrf_exempt`, says something new there."""
+        found: set[tuple[str, int]] = set()
+        gone: Counter[tuple[str, str]] = Counter()
+        for change in self.changes:
+            gone.update((one, other) for (_, one), (_, other) in pairwise(_bare(change.removed)))
+        for change in self.changes if gone else ():
+            for (number, one), (after, other) in pairwise(_bare(change.added)):
+                if gone[one, other] > 0:
+                    gone[one, other] -= 1
+                    found |= {(change.path, number), (change.path, after)}
+        for change in self.changes:
+            for removed, added in places(change) if change.removed and change.added else ():
+                here = Counter(text for _, text in _bare(removed))
+                for number, text in _bare(added):
+                    if here[text] > 0:
+                        here[text] -= 1
+                        found.add((change.path, number))
+        return found
+
+    def text_before(self, change: FileChange) -> str | None:
+        """What was in the file before, also when it had another name then."""
+        if change.status != "A" or not change.new_text:
+            return change.old_text
+        lines = {line.strip() for line in split_lines(change.new_text)}
+        best, most = None, len(lines) / 2
+        for other in self.changes:
+            if other.status == "D" and other.suffix == change.suffix and other.old_text:
+                same = len(lines.intersection(map(str.strip, split_lines(other.old_text))))
+                if same > most:
+                    best, most = other.old_text, same
+        return best
 
     def base_text(self, path: str) -> str | None:
         if path not in self._base:
@@ -124,7 +222,7 @@ def parse_unified_diff(text: str) -> dict[str, FileChange]:
     files: dict[str, FileChange] = {}
     current: FileChange | None = None
     old_line = new_line = 0
-    for line in text.splitlines():
+    for line in split_lines(text):
         if line.startswith("diff --git "):
             current = None
             continue

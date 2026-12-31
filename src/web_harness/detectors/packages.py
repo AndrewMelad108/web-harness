@@ -9,11 +9,13 @@ import ast
 import posixpath
 import re
 import sys
+from functools import cached_property
 
 from ..core import snapshot
 from .base import JS, DiffContext, FileChange, Finding, Severity, json_object
 from .facts import facts
-from .release import DEP_GROUPS, JS_LOCKS, PY_LOCKS
+from .release import DEP_GROUPS, JS_LOCKS, PY_LOCKS, holds
+from .source import python_tree
 
 NAME = "unknown-package"
 JS_IMPORT = re.compile(
@@ -32,13 +34,14 @@ NODE = frozenset(
 # Names that a framework answers itself.
 GIVEN = {"server-only": "next", "client-only": "next", "estree": "", "geojson": ""}
 CONFIGS = re.compile(
-    r"(?:^|/)(?:[tj]sconfig[\w.-]*\.json|[\w.-]+\.config\.[cm]?[jt]s|\.babelrc(?:\.\w+)?|"
-    r"angular\.json|deno\.jsonc?|import_map\.json)$"
+    r"[tj]sconfig[\w.-]*\.json|[\w.-]+\.config\.[cm]?[jt]s|\.babelrc(?:\.\w+)?|"
+    r"angular\.json|deno\.jsonc?|import_map\.json"
 )
 PY_FILES = re.compile(
-    r"(?:^|/)(?:pyproject\.toml|Pipfile|setup\.(?:py|cfg)|environment\.ya?ml|"
-    r"[\w.-]*requirements[\w.-]*\.(?:txt|in)|requirements/[\w./-]+\.(?:txt|in))$"
+    r"pyproject\.toml|Pipfile|setup\.(?:py|cfg)|environment\.ya?ml|"
+    r"[\w.-]*requirements[\w.-]*\.(?:txt|in)"
 )
+PY_IMPORT = re.compile(r"\s*(?:import|from)\s|.*;\s*import\s")
 # Modules whose package has another name.
 PY_PACKAGE = {
     "attr": "attrs", "bs4": "beautifulsoup4", "corsheaders": "django-cors-headers",
@@ -53,27 +56,26 @@ PY_PACKAGE = {
 }  # fmt: skip
 
 
-def _holds(ctx: DiffContext, tree: str, texts: list[str], paths: list[str]) -> bool:
-    """Whether one of the texts is in one of the files, however large they are."""
-    wanted = [part for text in texts for part in ("-e", text)]
-    return bool(paths) and snapshot.git(
-        ctx.root, "grep", "-qF", *wanted, tree, "--", *paths, check=False
-    ).ok  # fmt: skip
-
-
 class _Npm:
     def __init__(self, ctx: DiffContext) -> None:
         self.ctx = ctx
         self.known = facts(ctx)
-        found = [p for p in self.known.files if posixpath.basename(p) == "package.json"]
+        found = self.known.named("package.json")
         texts = dict(self.known.texts(found))
         self.manifests = {posixpath.dirname(p): json_object(texts.get(p)) for p in found}
         self.own = {str(data.get("name")) for data in self.manifests.values()}
-        self.locks = [p for p in self.known.files if posixpath.basename(p) in JS_LOCKS]
-        configs = [p for p in self.known.files if CONFIGS.search(p)]
-        self.configs = "\n".join(text for _, text in self.known.texts(configs))
-        self.names = {part for p in self.known.files for part in p.split("/")[:-1]}
-        self.names |= {posixpath.basename(p).split(".")[0] for p in self.known.files}
+        self.locks = self.known.named(*JS_LOCKS)
+
+    @cached_property
+    def configs(self) -> str:
+        return "\n".join(t for _, t in self.known.texts(self.known.names_like(CONFIGS)))
+
+    @cached_property
+    def names(self) -> set[str]:
+        """The folders and the files of the project, without their endings."""
+        folders = {p.rpartition("/")[0] for p in self.known.files}
+        names = {part for folder in folders for part in folder.split("/")}
+        return names | {p.rpartition("/")[2].split(".")[0] for p in self.known.files}
 
     def above(self, path: str) -> list[dict]:
         """The package.json files that a file's imports are looked up in."""
@@ -112,7 +114,7 @@ class _Npm:
         ).ok:  # fmt: skip
             return None  # the project imported it before this change
         locked = [f'node_modules/{name}"', f"{name}@", f'"{name}"', f"'{name}'"]
-        if self.locks and not _holds(self.ctx, self.ctx.head, locked, self.locks):
+        if self.locks and not holds(self.ctx, self.ctx.head, locked, self.locks):
             return Finding(
                 NAME, Severity.CRITICAL, change.path,
                 f"`{name}` is not in package.json or in the lock file.", line=number,
@@ -150,19 +152,22 @@ def _optional(tree: ast.AST) -> set[ast.AST]:
 
 
 def _python(ctx: DiffContext, changes: list[FileChange]) -> list[Finding]:
+    changes = [c for c in changes if any(PY_IMPORT.match(text) for _, text in c.added)]
+    if not changes:
+        return []
     known = facts(ctx)
-    listed = [p for p in known.files if PY_FILES.search(p)]
+    listed = known.names_like(PY_FILES)
+    listed += [p for p in known.files if "requirements/" in p and p.endswith((".txt", ".in"))]
     if not listed:
         return []
     asked = _plain("\n".join(text for _, text in known.texts(listed)))
-    locks = [p for p in known.files if posixpath.basename(p) in PY_LOCKS]
+    locks = known.named(*PY_LOCKS)
     local = {part for p in known.files if p.endswith(".py") for part in p[:-3].split("/")}
     findings: list[Finding] = []
     seen: set[str] = set()
     for change in changes:
-        try:
-            tree = ast.parse(change.new_text or "")
-        except (SyntaxError, ValueError):
+        tree = python_tree(change.new_text or "")
+        if tree is None:
             continue
         added, optional = {number for number, _ in change.added}, _optional(tree)
         for node in ast.walk(tree):
@@ -183,9 +188,9 @@ def _python(ctx: DiffContext, changes: list[FileChange]) -> list[Finding]:
                 if re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])|py{name}\b", asked):
                     continue
                 before = [f"import {module}", f"from {module}"]
-                if _holds(ctx, ctx.base, before, ["*.py"]):
+                if holds(ctx, ctx.base, before, ["*.py"]):
                     continue
-                inside = _holds(ctx, ctx.head, [f'"{name}"'], locks)
+                inside = holds(ctx, ctx.head, [f'"{name}"'], locks)
                 findings.append(
                     Finding(
                         NAME, Severity.WARNING, change.path,
@@ -201,7 +206,7 @@ def _python(ctx: DiffContext, changes: list[FileChange]) -> list[Finding]:
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    here = [c for c in ctx.changes if c.status != "D" and not c.binary and c.added]
+    here = [c for c in ctx.written if c.status != "D" and not c.binary and c.added]
     scripts = [c for c in here if c.suffix in JS]
     if scripts:
         npm = _Npm(ctx)

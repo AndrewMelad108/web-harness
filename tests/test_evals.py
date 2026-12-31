@@ -5,22 +5,24 @@ from __future__ import annotations
 import io
 import json
 import sys
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from web_harness import cli, config
 from web_harness.config.schema import DEFAULT_GLOBAL, DEFAULT_PROJECT, deep_merge, validate
 from web_harness.core import flow, metrics
 from web_harness.core.tasks import Size, State, Task, TaskType
-from web_harness.evals import gates, runner, spec
+from web_harness.detectors import websec
+from web_harness.evals import gates, history, runner, spec
 from web_harness.evals import report as eval_report
 from web_harness.paths import ProjectPaths
 
 from . import test_flow as tf
 from .helpers import TempHomeTestCase, git, make_repo
 
-FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"  # split so this file does not look like a secret
+FAKE_KEY = "AKIA" + "Q7ZT3MXR5KDW2PVN"  # split so this file does not look like a secret
 
 
 class AblationTests(tf.FlowTestCase):
@@ -422,6 +424,79 @@ class ReportTests(TempHomeTestCase):
         self.assertIn("| a | 1/1, 100k | 0/1, 40k |", text)
         self.assertIn("4 runs, web-harness 1.0.0.", text)
         self.assertIn("No eval results yet", eval_report.markdown([]))
+
+
+class HistoryTests(TempHomeTestCase):
+    """The checks on the last commits of a project."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = make_repo(self.tmp / "app")
+        self.commit("Start", {"a.py": "import os\n"})
+        self.commit("Add a page", {"b.py": "def show(request):\n    eval(request.GET['a'])\n"})
+        self.commit("Add names", {f"names/{n}.txt": "x\n" for n in range(5)})
+        self.commit("Mend the page", {"b.py": "def show(request):\n    pass\n"})
+        git(self.root, "checkout", "-q", "-b", "side")
+        self.commit("On the side", {"c.py": "from os import system\n"})
+        self.commit("More", {"c.py": "from os import system\n\nkey = 1\n"})
+        git(self.root, "checkout", "-q", "main")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "Merge the side", "side")
+
+    def commit(self, subject: str, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", subject)
+
+    def run_history(self, count: int = 50) -> list[history.Checked]:
+        self.said: list[str] = []
+        return history.run(self.root, {}, count, self.said.append)
+
+    def test_every_commit_is_checked_as_a_change_of_its_own(self) -> None:
+        found = self.run_history()
+        self.assertEqual(
+            ["Merge the side", "Mend the page", "Add names", "Add a page"],
+            [result.subject for result in found if result.subject != "init"][:4],
+        )
+        page = next(result for result in found if result.subject == "Add a page")
+        self.assertEqual(["untrusted-input"], [finding.detector for finding in page.findings])
+        self.assertEqual([f"  {page.commit} Add a page: 1 critical"], self.said)
+        self.assertEqual(["Merge the side"], [r.subject for r in self.run_history(1)])
+
+    def test_the_summary(self) -> None:
+        text = history.summary(self.run_history(3) + self.run_history(4)[3:])
+        self.assertIn("4 commits checked. A critical finding stops 1 of them (25%)", text)
+        self.assertIn("| untrusted-input | 1 | 0 | 1 |", text)
+        self.assertIn(" b.py:2: `a` comes from the visitor and runs as code.", text)
+        self.assertEqual("No commit to look at.", history.summary([]))
+
+    def test_a_commit_that_can_not_be_checked_is_left_out(self) -> None:
+        with (
+            mock.patch.object(history, "MOST_FILES", 3),
+            mock.patch.object(websec, "_by_rule", side_effect=KeyError("x")),
+        ):
+            found = {result.subject: result.left_out for result in self.run_history(4)}
+        self.assertEqual("5 files", found["Add names"])
+        self.assertEqual("a check failed: KeyError: 'x'", found["Add a page"])
+
+    def test_the_command(self) -> None:
+        out = io.StringIO()
+        with chdir(self.root), redirect_stdout(out):
+            self.assertEqual(0, cli.main(["eval", "history", "--commits", "4", "--json"]))
+        self.assertIn("4 commits checked.", out.getvalue())
+        data = json.loads(out.getvalue()[out.getvalue().index("[\n") :])
+        self.assertEqual(4, len(data))
+
+    def test_a_project_without_a_commit(self) -> None:
+        folder = self.tmp / "new"
+        folder.mkdir()
+        git(folder, "init", "-q")
+        out = io.StringIO()
+        with chdir(folder), redirect_stdout(out):
+            self.assertEqual(1, cli.main(["eval", "history"]))
+        self.assertIn("git log", out.getvalue())
 
 
 class CliTests(EvalSuiteCase):

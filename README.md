@@ -86,8 +86,10 @@ project can choose for itself, and you can
 
 - **Broken work**: type errors, new lint warnings, failing related tests, a production build
   that breaks, a missing Django migration, a translation that one language lacks.
-- **Security mistakes**: a secret in the browser bundle, SQL built from text, raw HTML, an
-  endpoint or a server action without a login check, a protection that the change took away.
+- **Security mistakes**: what a visitor sends, followed across functions and files to the
+  query, the shell or the page where it does harm; a secret in the browser bundle; an endpoint or
+  a server action without a login check; a check that nobody waits for (`if (isAdmin(user))`,
+  when it is async); a protection that the change took away.
 - **Tests that prove nothing**: a weakened or skipped test, a bug fix whose test also passes
   on the old code, a deliberate mistake that no test notices.
 - **Unfinished or invented work**: `// ... rest of the code`, made-up data, a package that does
@@ -132,6 +134,9 @@ Golden tasks on five small fixture apps measure the harness.
 
 - **The checks** caught **28 of 28** known bad changes and passed **9 of 9** good ones, with no
   tokens (`web-harness eval gates`).
+- **On real projects**, a critical finding stops 5% of 1,787 accepted commits, and 42% of 1,073
+  published security fixes are noticed when they are taken away again. A hole in new code is mostly
+  not found (4.5%), so keep reviewing.
 - **The team** passed 5 of 6 runs on two small tasks, and one agent alone passed 6 of 6, for a
   third to a quarter of the tokens (`web-harness eval run`).
 

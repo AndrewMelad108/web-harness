@@ -9,19 +9,25 @@ import re
 from ..core import snapshot
 from .base import DiffContext, FileChange, Finding, Severity
 from .facts import facts
+from .source import code_lines
 from .tampering import is_test
 
 NAME = "data-migration"
 MIGRATION = re.compile(
-    r"(?:^|/)(?:migrations?|alembic/versions|drizzle|supabase/migrations|db/migrate)/"
-    r"(?!.*(?:__init__\.py|README|env\.py|script\.py\.mako|_journal\.json|migration_lock\.toml)$)"
-    # A list of the migrations, which every new one changes: ORDER, max_migration.txt, atlas.sum.
-    r"(?!(?:.*/)?(?:[^/.]+|[^/]+\.(?:txt|sum))$)"
+    # A folder of migrations also has their runner, an index and types: only a file with a number,
+    # a date or a hash in its name, or plain SQL, is one of them.
+    r"(?:^|/)(?:migrations?|alembic/versions|drizzle|supabase/migrations|db/migrate)/(?:.*/)?"
+    r"(?:[^/]*\.sql|(?:v?\d|[^/]*\d{3})[^/]*\.\w+|(?=[a-f_]*\d)[0-9a-f]{8,}_[^/]*\.\w+|"
+    r"(?:v?\d|[^/]*\d{3})[^/]*/(?!README)[^/]+\.\w+)$|"
+    r"(?:^|/)versions/(?:[^/]*\d{4}[-_]?\d\d[^/]*|(?=[a-f]*\d)[0-9a-f]{8,}_[^/]*)\.py$",
+    re.IGNORECASE,
 )
+# A list of the migrations, which every new one changes.
+LISTS = re.compile(r"(?:_journal\.json|migration_lock\.toml|\.(?:txt|sum|md|mako))$")
 PRISMA_LINE = re.compile(r"^\s*(?:model|enum)\s+\w+|^\s*\w+\s+[A-Z]\w*[?\[\]]*(?:\s|$)|^\s*@@")
 DJANGO_FIELD = re.compile(
     r"^\s*\w+\s*=\s*(?:models\.|fields\.)?\w*(?:Field|ForeignKey|Key|FieldFile)\w*\(|"
-    r"^\s*class\s+\w+\(.*(?:models\.Model|\w*Model|\w*Mixin)\)|"
+    r"^\s*class\s+\w+\((?!(?:.*\W)?BaseModel\)).*(?:models\.Model|\w*Model|\w*Mixin)\)|"
     r"^\s*(?:unique_together|indexes|constraints|db_table)\s*="
 )
 ALCHEMY = re.compile(
@@ -45,7 +51,11 @@ DESTRUCTIVE = (
      "adds a required column with no default, which fails on a table with rows"),
 )  # fmt: skip
 DOWN = re.compile(r"def downgrade|async down\(|\bdown\s*[:(]|--\s*(?:migrate:)?down", re.I)
-LOCKING = re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)", re.I)
+LOCKING = re.compile(
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY)(?:.*?\bON\s+(?:ONLY\s+)?([\w.\"`]+))?",
+    re.I,
+)
+NEW_TABLE = re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"`]+)", re.I)
 QUOTED = re.compile(r"['\"`]([^'\"`]+)['\"`]")
 STORAGE_KEY = re.compile(
     r"\b(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(\s*['\"]([^'\"]+)['\"]|"
@@ -59,9 +69,29 @@ API_NAME = re.compile(
 )
 
 
+def is_migration(path: str) -> bool:
+    small = path.lower()
+    if not any(folder in small for folder in ("migrat", "versions/", "drizzle/")):
+        return False  # a project has thousands of paths, and this is quicker than the pattern
+    return bool(MIGRATION.search(path)) and not LISTS.search(path)
+
+
 def _touches(change: FileChange, pattern: re.Pattern[str]) -> int | None:
-    """The first changed line that matches, by its line number."""
-    return next((n for n, text in [*change.added, *change.removed] if pattern.search(text)), None)
+    """The first changed line that matches, by its line number. A line that only got another
+    comment did not change."""
+    sides = []
+    for lines, text in ((change.added, change.new_text), (change.removed, change.old_text)):
+        code = code_lines(text or "", change.suffix) if text else []
+        sides.append([(n, code[n - 1] if n <= len(code) else line) for n, line in lines])
+    added, removed = ({"".join(text.split()) for _, text in side} for side in sides)
+    return next(
+        (
+            number
+            for number, text in [*sides[0], *sides[1]]
+            if pattern.search(text) and "".join(text.split()) not in added & removed
+        ),
+        None,
+    )
 
 
 def _schema(change: FileChange, known: str) -> tuple[str, int, Severity] | None:
@@ -71,7 +101,7 @@ def _schema(change: FileChange, known: str) -> tuple[str, int, Severity] | None:
     if name.endswith(".prisma") and (line := _touches(change, PRISMA_LINE)):
         return "The Prisma schema", line, Severity.CRITICAL
     if change.suffix == ".py" and re.search(r"(?:^|/)models(?:\.py$|/)", change.path):
-        if "models." in text and (line := _touches(change, DJANGO_FIELD)):
+        if "models." in text and "django" in text and (line := _touches(change, DJANGO_FIELD)):
             return "A Django model", line, Severity.CRITICAL
         if (line := _touches(change, ALCHEMY)) and "alembic" in known:
             return "A SQLAlchemy table", line, Severity.WARNING
@@ -83,17 +113,26 @@ def _schema(change: FileChange, known: str) -> tuple[str, int, Severity] | None:
     return None
 
 
+def _may_define_tables(change: FileChange) -> bool:
+    text = change.new_text or change.old_text or ""
+    if change.suffix in (".ts", ".js"):
+        return "Table" in text or "typeorm" in text
+    return change.suffix == ".prisma" or (change.suffix == ".py" and "models" in change.path)
+
+
 def _missing(ctx: DiffContext) -> list[Finding]:
     """Tables that changed in a project with migrations, with no new migration."""
+    if not any(_may_define_tables(change) for change in ctx.changes):
+        return []
     files = facts(ctx).files
-    has_history = any(MIGRATION.search(path) for path in ctx.base_files)
-    added = [c for c in ctx.changes if c.status == "A" and MIGRATION.search(c.path)]
+    has_history = any(is_migration(path) for path in ctx.base_files)
+    added = [c for c in ctx.changes if c.status == "A" and is_migration(c.path)]
     if added:
         return []
-    known = " ".join(p for p in files if MIGRATION.search(p) or "alembic" in p or "drizzle" in p)
+    known = " ".join(p for p in files if is_migration(p) or "alembic" in p or "drizzle" in p)
     findings = []
     for change in ctx.changes:
-        if change.binary or is_test(change.path) or MIGRATION.search(change.path):
+        if change.binary or is_test(change.path) or is_migration(change.path):
             continue
         found = _schema(change, known)
         if found is None or not (has_history or found[0] == "A Django model"):
@@ -132,7 +171,8 @@ def _migration(change: FileChange) -> list[Finding]:
             )
         ]
     findings = []
-    backwards = False
+    backwards = locks = False
+    empty = {name.strip('"`').lower() for name in NEW_TABLE.findall(change.added_text())}
     for number, text in change.added:
         backwards = backwards or bool(DOWN.search(text))
         if backwards:
@@ -152,7 +192,9 @@ def _migration(change: FileChange) -> list[Finding]:
                     )
                 )
                 break
-        if LOCKING.search(text):
+        index = LOCKING.search(text)
+        if index and not locks and (index[1] or "").strip('"`').lower() not in empty:
+            locks = True  # said once: a migration has many of them
             findings.append(
                 Finding(
                     NAME,
@@ -175,7 +217,7 @@ def _lost_storage_keys(ctx: DiffContext) -> list[Finding]:
     to a constant or to a shared file, is still read. Each key is reported once."""
     lost: dict[str, str] = {}
     for change in ctx.changes:
-        if change.binary or is_test(change.path) or MIGRATION.search(change.path):
+        if change.binary or is_test(change.path) or is_migration(change.path):
             continue
         for key in _names(change.removed, STORAGE_KEY) - _names(change.added, STORAGE_KEY):
             if key not in (change.new_text or ""):
@@ -219,7 +261,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
     for change in ctx.changes:
         if change.binary or is_test(change.path):
             continue
-        if MIGRATION.search(change.path):
+        if is_migration(change.path):
             findings += _migration(change)
             continue
         if API_FILE.search(change.path) and change.status == "M":

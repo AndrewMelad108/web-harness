@@ -25,6 +25,7 @@ import shlex
 import shutil
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1094,10 +1095,19 @@ def _keys(text: str | None) -> set[str]:
     return found
 
 
+# A service or a tool fills in the other languages after the change.
+TRANSLATED_ELSEWHERE = re.compile(
+    r"(?:^|/)(?:\.?crowdin\.ya?ml|\.tx/config|\.?lokalise\.\w+|localazy\.json|i18n\.lock|"
+    r"\.i18nrc(?:\.\w+)?|\.?weblate(?:\.\w+)?|\.phrase\.ya?ml|\.?gitlocalize\.\w+)$"
+)
+
+
 def translations_parity(ctx: DiffContext) -> list[Finding]:
     """New strings in the English translation file must be in every other language's."""
     deleted = {c.path for c in ctx.changes if c.status == "D"}
     present = sorted((set(ctx.base_files) | {c.path for c in ctx.changes}) - deleted)
+    if any(TRANSLATED_ELSEWHERE.search(path) for path in present):
+        return []
     findings: list[Finding] = []
     for files in translation_files([p for p in present if p.endswith(".json")]).values():
         english = [p for p in files if is_english(locale_of(p))]
@@ -1108,22 +1118,31 @@ def translations_parity(ctx: DiffContext) -> list[Finding]:
         added = sorted(_keys(change.new_text) - _keys(ctx.base_text(source)))
         if not added:
             continue
+        lacking: dict[tuple[str, ...], list[str]] = {}
         for other in files:
             if other in english:
                 continue
             present_keys = _keys(facts(ctx).text(other))
-            missing = [key for key in added if key not in present_keys]
-            if missing:
-                findings.append(
-                    Finding(
-                        "i18n",
-                        Severity.WARNING,
-                        other,
-                        f"Missing translations: {', '.join(missing[:10])}.",
-                        hint="Add them, or the page shows the key or the English text there.",
-                    )
+            if missing := tuple(key for key in added if key not in present_keys):
+                lacking.setdefault(missing, []).append(other)
+        for missing, others in lacking.items():
+            names = [str(locale_of(path)) for path in others]
+            where = f" in {len(names)} languages ({_some(names)})" if len(names) > 1 else ""
+            findings.append(
+                Finding(
+                    "i18n",
+                    Severity.WARNING,
+                    others[0],
+                    f"Missing translations{where}: {_some(missing)}.",
+                    hint="Add them, or the page shows the key or the English text there.",
                 )
+            )
     return findings
+
+
+def _some(names: Sequence[str], most: int = 10) -> str:
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
 
 
 __all__ = ["check", "plan_checks", "run_checks", "translations_parity"]
