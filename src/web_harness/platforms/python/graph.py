@@ -8,6 +8,7 @@ import re
 from collections import deque
 from pathlib import Path
 
+from ...detectors.source import python_tree
 from ..detect import source_files
 
 TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test|tests)\.py$")
@@ -44,8 +45,11 @@ class PyGraph:
 
     def imports(self, path: str) -> set[str]:
         try:
-            tree = ast.parse((self.folder / path).read_text(encoding="utf-8", errors="replace"))
-        except (OSError, SyntaxError, ValueError):
+            text = (self.folder / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        tree = python_tree(text)
+        if tree is None:
             return set()
         package = path.rsplit("/", 1)[0].split("/") if "/" in path else []
         found: set[str] = set()

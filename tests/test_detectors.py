@@ -16,6 +16,7 @@ from web_harness.detectors.base import (
     build_context,
     parse_unified_diff,
 )
+from web_harness.detectors.migrations import is_migration
 from web_harness.detectors.tampering import is_test
 from web_harness.rules import generator
 
@@ -136,7 +137,7 @@ class DetectorTests(DetectorTestCase):
     def test_weakened_test_is_critical(self) -> None:
         self.write("src/total.test.ts", TEST.replace("  expect(total([])).toBe(0);\n", ""))
         self.assertIn("critical test-tampering", self.messages())
-        self.assertIn("lost assertions (4 -> 2)", self.messages())
+        self.assertIn("lost assertions (2 -> 1)", self.messages())
 
     def test_a_longer_import_is_not_a_changed_test(self) -> None:
         added = "test('more', () => {\n  expect(more()).toBe(1);\n});\n"
@@ -166,6 +167,73 @@ class DetectorTests(DetectorTestCase):
         text = self.messages()
         self.assertIn("skipped, ignored or focused", text)
         self.assertIn("can never fail", text)
+
+    def severities(self) -> dict[str, str]:
+        return {f.file: f.severity.value for f in self.findings("test-tampering")}
+
+    def test_a_test_that_moved_is_not_deleted(self) -> None:
+        (self.root / "src/total.test.ts").unlink()
+        self.write("src/sums/total.test.ts", TEST.replace("./total", "../total"))
+        self.assertEqual(self.severities(), {})
+        # Half of a test in another file, and the other half nowhere.
+        self.write("src/sums/total.test.ts", TEST.replace("  expect(total([])).toBe(0);\n", ""))
+        self.assertEqual(self.severities(), {"src/total.test.ts": "critical"})
+
+    def test_a_test_that_went_with_its_code(self) -> None:
+        both = (
+            "import { tax } from './tax';\ntest('tax', () => {\n  expect(tax(10)).toBe(1);\n});\n"
+        )
+        self.write("src/tax.ts", "export const tax = (n) => n / 10;\n")
+        self.write("src/tax.test.ts", both)
+        self.write("src/shop.test.ts", TEST + both)
+        self.base = snapshot.write_tree(self.root)
+        for name in ("src/tax.ts", "src/tax.test.ts"):
+            (self.root / name).unlink()
+        self.write("src/shop.test.ts", TEST)
+        found = self.severities()
+        self.assertEqual(found, {"src/tax.test.ts": "warning", "src/shop.test.ts": "warning"})
+        # The code is still there: only its test is gone.
+        self.write("src/tax.ts", "export const tax = (n) => n / 10;\n")
+        self.assertEqual(set(self.severities().values()), {"critical"})
+
+    def test_a_test_that_is_left_out_sometimes_or_is_new(self) -> None:
+        skipped = "test.skip('later', () => {\n  expect(total([2])).toBe(2);\n});\n"
+        cases = {
+            "test.skipIf(isWindows)('b', () => {});\n": "warning",
+            "test('b', () => {\n  test.skip(!url, 'no url');\n});\n": "warning",
+            skipped: "critical",
+            "describe.only('b', () => {});\n": "critical",
+        }
+        for text, severity in cases.items():
+            self.write("src/total.test.ts", TEST + text)
+            self.assertEqual(self.severities(), {"src/total.test.ts": severity}, text)
+        self.write("src/total.test.ts", TEST)
+        self.write("src/new.test.ts", skipped)
+        self.write(
+            "tests/test_db.py", "def test_x():\n    if not DB:\n        pytest.skip('no db')\n"
+        )
+        self.assertEqual(set(self.severities().values()), {"warning"})
+
+    def test_a_snapshot_of_a_new_test_only_adds_to_it(self) -> None:
+        self.write("src/__snapshots__/home.snap", "one\nmore\n")
+        self.assertEqual(self.severities(), {})
+
+    def test_what_is_not_a_weaker_pipeline(self) -> None:
+        step = "jobs:\n  a:\n    steps:\n      - run: npm test\n"
+        self.write(".github/workflows/ci.yml", step)
+        self.write("pnpm-lock.yaml", "'@babel/helper-functions': 7.29.14\nfunctions: 9\n")
+        self.write("e2e/README.md", "Use expect(page).toBeVisible().\n")
+        self.base = snapshot.write_tree(self.root)
+        self.write("pnpm-lock.yaml", "'@babel/helper-functions': 7.28.14\nfunctions: 8\n")
+        self.write("e2e/README.md", "Write tests.\n")
+        new = "      - name: Report\n        run: npx report\n        continue-on-error: true\n"
+        trap = "      - run: trap 'ss -tan || true' ERR\n"
+        self.write(".github/workflows/ci.yml", step + new + trap)
+        self.assertEqual(self.severities(), {})
+        self.write(".github/workflows/ci.yml", step + "        continue-on-error: true\n")
+        self.assertEqual(self.severities(), {".github/workflows/ci.yml": "critical"})
+        self.write(".github/workflows/ci.yml", step.replace("npm test", "npm test || true"))
+        self.assertEqual(self.severities(), {".github/workflows/ci.yml": "critical"})
 
     def test_deleted_test_and_changed_snapshot(self) -> None:
         (self.root / "src/total.test.ts").unlink()
@@ -267,6 +335,42 @@ class DetectorTests(DetectorTestCase):
         self.assertIn("a required column with no default", text)
         self.assertIn("An existing migration was edited", text)
 
+    def test_an_index_on_a_new_table_blocks_nobody(self) -> None:
+        path = "prisma/migrations/2_x/migration.sql"
+        new = 'CREATE TABLE "notes" (id int);\nCREATE INDEX "a" ON "notes" ("id");\n'
+        self.write(path, new)
+        self.assertEqual(self.messages("data-migration"), "")
+        self.write(
+            path, new + 'CREATE INDEX "b" ON "orders" (id);\nCREATE INDEX c ON orders (x);\n'
+        )
+        self.assertEqual(self.messages("data-migration").count("blocks writes"), 1)
+
+    def test_which_files_are_migrations(self) -> None:
+        yes = (
+            "shop/migrations/0001_initial.py",
+            "prisma/migrations/20240102_add/migration.sql",
+            "drizzle/0000_first.sql",
+            "db/migrate/20240102030405_add_orders.rb",
+            "src/migrations/1700000000000-AddOrders.ts",
+            "api/src/database/migrations/20240204A-marketplace.ts",
+            "migrations/versions/db0aca1ebd32_layout.py",
+            "src/app/database/revisions/tenant/versions/2025-01-02_ab12cd34ef56.py",
+            "supabase/migrations/orders.sql",
+        )
+        no = (
+            "src/migrations/index.ts",
+            "packages/core/database/src/migrations/runner.ts",
+            "packages/drizzle/src/queries/parseParams.ts",
+            "packages/drizzle/package.json",
+            "shop/migrations/__init__.py",
+            "drizzle/meta/_journal.json",
+            "docs/versions/2.py",
+        )
+        for path in yes:
+            self.assertTrue(is_migration(path), path)
+        for path in no:
+            self.assertFalse(is_migration(path), path)
+
     def test_a_list_of_migrations_is_not_a_migration(self) -> None:
         lists = ("db/migrations/ORDER", "shop/migrations/max_migration.txt", "migrations/atlas.sum")
         for path in lists:
@@ -354,6 +458,26 @@ class DetectorTests(DetectorTestCase):
         found = {f.detector for f in self.findings()}
         self.assertTrue({"i18n", "design-system", "rtl", "secrets"} <= found, self.messages())
 
+    def test_secrets_and_what_only_looks_like_one(self) -> None:
+        real = "ghp_" + "h7Kq2mZx9RtLw4Vb8NcY3sPdJf6GaE1uQoTi"
+        password = 'const password = "Owner-pass-8842!";\n'
+        begin = "-----BEGIN " + "PRIVATE KEY-----"
+        files = {
+            "src/pay.ts": (password, True),
+            "src/pay.test.ts": (password, False),
+            "tests/e2e/login.spec.ts": (password, False),
+            "tests/e2e/deploy.spec.ts": (f"const key = '{real}';\n", True),
+            "docs/setup.md": ('export JWT_SECRET="569a1821-0a93-45e8-87ab"\n', False),
+            "i18n.lock": ("setup_token_help: bb6e38597f25c55f43715ab0a16eb163\n", False),
+            "src/session.ts": ("const token = body.data!.refresh_token2!;\n", False),
+            "deploy/key.pem": (f"{begin}\n{'MIIEvQIBADANBgkqhkiG9w0BAQEF' * 2}\n", True),
+            "src/pem.ts": (f"export const isKey = (t) => t.startsWith('{begin}');\n", False),
+        }
+        for path, (text, _) in files.items():
+            self.write(path, text)
+        found = {f.file for f in self.findings() if f.detector == "secrets"}
+        self.assertEqual(found, {path for path, (_, secret) in files.items() if secret})
+
     def test_logical_classes_and_the_theme_are_fine(self) -> None:
         self.write(
             "src/Home.tsx",
@@ -380,93 +504,12 @@ class DetectorTests(DetectorTestCase):
 
     # ---- security ------------------------------------------------------------------------
 
-    def test_unescaped_templates(self) -> None:
-        self.write("shop/templates/list.html", "<li>{{ item.title|safe }}</li>\n")
-        self.assertIn("Raw HTML", self.messages("web-security"))
-        self.write("shop/templates/list.html", "<li>{{ item.title }}</li>\n")
-        self.assertEqual(self.messages("web-security"), "")
-
     def test_every_kind_of_script_is_read(self) -> None:
         for suffix in SCRIPTS:
             self.write(f"src/run{suffix}", "eval(text);\nconst r = process.env.PAY_REGION;\n")
             self.assertIn("Text is run as code", self.messages("web-security"), suffix)
             self.assertIn("variable: PAY_REGION", self.messages("release-impact"), suffix)
             (self.root / f"src/run{suffix}").unlink()
-
-    def test_web_security(self) -> None:
-        cases = {
-            "<p dangerouslySetInnerHTML={{ __html: body }} />": "Raw HTML",
-            "const r = eval(text);": "Text is run as code",
-            "eval(text);": "Text is run as code",
-            "window.eval(text);": "Text is run as code",
-            "globalThis?.eval(text);": "Text is run as code",
-            "const all = [...eval(text)];": "Text is run as code",
-            "const f = new Function(text);": "Text is run as code",
-            "localStorage.setItem('token', t);": "login token",
-            "return this.sanitizer.bypassSecurityTrustHtml(text);": "Angular's cleaning",
-            "const trust = this.dom['bypassSecurityTrustUrl'](link);": "Angular's cleaning",
-            "await AsyncStorage.setItem('token', t);": "without encryption",
-            "db.$queryRawUnsafe(`select ${id}`);": "SQL is built",
-            "exec(`convert ${name}`);": "shell command",
-            "const o = { rejectUnauthorized: false };": "TLS",
-            "const k = process.env.NEXT_PUBLIC_STRIPE_SECRET;": "every visitor's browser",
-        }
-        for line, expected in cases.items():
-            self.write("src/bad.tsx", line + "\n")
-            self.assertIn(expected, self.messages("web-security"), line)
-        for line in (
-            "const html = { __html: DOMPurify.sanitize(body) };",
-            "return this.dom.bypassSecurityTrustHtml(DOMPurify.sanitize(body));",
-            "// never use eval(text) here",
-            "db.$queryRaw`select ${id}`;",
-            "const k = process.env.STRIPE_SECRET;",
-            "medieval(text);",
-            "await this.client.eval(SCRIPT, 1, key);",
-            "const n = await page.$eval('h1', (e) => e.textContent);",
-        ):
-            self.write("src/bad.tsx", line + "\n")
-            self.assertEqual(self.messages("web-security"), "", line)
-
-    def test_a_web_address_checked_by_a_part_of_it(self) -> None:
-        cases = {
-            "src/link.ts": (
-                "if (url.startsWith('https://zoom.us')) open(url);",
-                "return new URL(link).hostname.endsWith('zoom.us');",
-                "const ok = meetingUrl.toLowerCase().includes('zoom.us');",
-                "const ok = (url ?? '').includes('zoom.us');",
-            ),
-            "app/links.py": (
-                'return link.startswith("https://zoom.us")',
-                'return urlsplit(link).hostname.endswith("zoom.us")',
-                'if "zoom.us" not in data.meeting_url:',
-                'return (urlsplit(link).hostname or "").endswith("zoom.us")',
-                'return link.startswith(\n    ("https://zoom.us", "https://us02web.zoom.us")\n)',
-            ),
-        }
-        for path, lines in cases.items():
-            for line in lines:
-                self.write(path, line + "\n")
-                self.assertIn("by a part of its text", self.messages("web-security"), line)
-            self.write(path, "\n")
-        right = {
-            "src/link.ts": (
-                "if (url.startsWith('https://zoom.us/')) open(url);",
-                "const ok = host === 'zoom.us' || host.endsWith('.zoom.us');",
-                "if (url.endsWith('report.pdf')) download(url);",
-                "const ok = ['zoom.us'].includes(host);",
-                "if (url.startsWith('http://localhost')) mock();",
-            ),
-            "app/links.py": (
-                'return host == "zoom.us" or host.endswith(".zoom.us")',
-                'if not link.startswith("https://"):',
-                'if "zoom.us" in allowed_hosts:',
-                'if "index.html" in url:',
-            ),
-        }
-        for path, lines in right.items():
-            for line in lines:
-                self.write(path, line + "\n")
-                self.assertEqual(self.messages("web-security"), "", line)
 
     def test_server_and_client_code(self) -> None:
         self.write(
@@ -502,6 +545,13 @@ class DetectorTests(DetectorTestCase):
             "  const user = await requireUser();\n  await del(user, id);\n}\n",
         )
         self.assertNotIn("actions.ts", self.messages("server-client"))
+
+    def test_what_a_browser_gets_of_prisma_is_harmless(self) -> None:
+        start = "'use client';\nimport { %s } from '@prisma/client';\n"
+        self.write("src/A.tsx", start % "Role, type User")
+        self.write("src/B.tsx", start % "PrismaClient")
+        self.write("src/app/api/[[...route]]/route.ts", "export const POST = handle(app);\n")
+        self.assertEqual(["src/B.tsx"], [f.file for f in self.findings("server-client")])
 
     def test_a_page_is_a_server_component_only_in_next(self) -> None:
         page = (
@@ -572,9 +622,12 @@ class LeftBehindTests(DetectorTestCase):
             "throw new Error('Not implemented yet');\n<p>Lorem ipsum dolor</p>\n"
             "// Simulate API call\ndebugger;\n"
             "// The placeholder fill until it loads\n// TODO(#12): rename\n"
-            "<input placeholder='x' />\n",
+            "<input placeholder='x' />\n"
+            "// Mock API response\n// MOCK SERVER\n// The mock server of a collection\n"
+            "// Never use fake API keys\n// Create a mock request\n",
         )
         found = ["1 warning", "2 warning", "3 warning", "4 warning", "5 warning", "6 critical"]
+        found.append("10 warning")
         self.assertCountEqual(found, self.severities("unfinished-work"))
         self.write("src/a.tsx", "")
         self.write("src/mocks/a.ts", "// Mock API response\nthrow new Error('Not implemented');\n")
@@ -590,6 +643,29 @@ class LeftBehindTests(DetectorTestCase):
             "def refund():\n    raise NotImplementedError('later')\n\n\nbreakpoint()\n",
         )
         self.assertCountEqual(["17 warning", "20 critical"], self.severities("unfinished-work"))
+
+    def test_a_function_that_only_says_it_is_not_implemented(self) -> None:
+        self.write(
+            "shop/a.py",
+            'def refund():\n    """Gives the money back."""\n    raise NotImplementedError\n\n\n'
+            "async def pay(kind):\n    if kind == 'card':\n        return 1\n"
+            "    raise NotImplementedError(f'{kind} is not implemented yet')\n",
+        )
+        self.assertCountEqual(["3 warning", "9 warning"], self.severities("unfinished-work"))
+
+    def test_not_implemented_can_also_mean_not_supported(self) -> None:
+        self.write(
+            "shop/a.py",
+            "def total(kind):\n    if kind == 'fixed':\n        return 1\n"
+            "    raise NotImplementedError(f'Unknown discount type: {kind}')\n\n\n"
+            "def save(kind):\n    if kind == 'file':\n        return 1\n"
+            "    raise NotImplementedError\n\n\n"
+            "def build():\n    raise NotImplementedError('Use build_for_provider')\n",
+        )
+        stub = "class Pay:\n    def pay(self):\n        raise NotImplementedError\n"
+        self.write("shop/storage/base.py", stub)
+        self.write("shop/pay_pb2_grpc.py", f"# Generated by gRPC. DO NOT EDIT!\n{stub}")
+        self.assertEqual([], self.severities("unfinished-work"))
 
     def test_an_npm_package_nobody_asked_for(self) -> None:
         self.write(
@@ -761,38 +837,61 @@ class ProjectRiskTests(DetectorTestCase):
         self.write("src/cart.ts", COPY)
         self.assertEqual([], self.findings("repeated-code"))
 
-    def test_holes_that_agents_often_write(self) -> None:
-        js = (
-            "app.use(cors());",
-            "res.sendFile(path.join(dir, req.params.name));",
-            "const page = await fetch(req.query.url);",
-            "const resetToken = Math.random().toString(36);",
-            "jwt.verify(token, key, { algorithms: ['HS256', 'none'] });",
-            "target[key] = merge(target[key], source[key]);",
+    def test_lists_of_names_look_alike_everywhere(self) -> None:
+        names = [f"OrderStatusNumber{number}" for number in range(12)]
+        exports = "export {\n" + "".join(f"  {name},\n" for name in names) + "} from './a';\n"
+        types = (
+            "export type {\n" + "".join(f"  type {name},\n" for name in names) + "} from './b';\n"
         )
-        python = (
-            "data = open(os.path.join(ROOT, request.args['name']))",
-            "page = requests.get(request.GET['url'])",
-            "reset_code = ''.join(random.choices(digits, k=6))",
-            "claims = jwt.decode(token, options={'verify_signature': False})",
-        )
-        self.write("src/server.ts", "\n".join(js) + "\n")
-        self.write("api/views.py", "\n".join(python) + "\n")
-        found = {(f.file, f.line) for f in self.findings("web-security")}
-        wanted = {("src/server.ts", n) for n in range(1, 7)}
-        self.assertEqual(wanted | {("api/views.py", n) for n in range(1, 5)}, found)
+        self.write("src/index.ts", exports + types)
+        self.write("src/all.ts", exports + types)
+        self.assertEqual([], self.findings("repeated-code"))
 
-    def test_safe_forms_of_the_same_lines(self) -> None:
+    def test_a_line_is_told_once(self) -> None:
+        """What a visitor sends is followed; the look at the line alone adds nothing to it."""
+        self.write("src/server.ts", "app.get('/run', (req) => eval(req.query.code));\n")
+        found = self.findings()
+        told = [f for f in found if f.detector in ("web-security", "untrusted-input")]
+        self.assertEqual(["untrusted-input"], [f.detector for f in told])
+
+
+class MovedCodeTests(DetectorTestCase):
+    """What was in the project before is not told again when it moves."""
+
+    files = {
+        "views.py": (
+            "@csrf_exempt\ndef first(request):\n    return page(request)\n\n\n"
+            "def second(request):\n    return page(request)\n\n\n"
+            "def load(text):\n    data = eval(text)\n    return data\n"
+        ),
+    }
+
+    def test_to_another_file(self) -> None:
+        text = (self.root / "views.py").read_text(encoding="utf-8")
+        self.write("app/views.py", text)
+        self.assertIn("app/views.py:11", self.messages("web-security"))  # a copy is new
+        (self.root / "views.py").unlink()
+        self.assertEqual("", self.messages("web-security"))
+
+    def test_a_part_of_a_file(self) -> None:
+        text = (self.root / "views.py").read_text(encoding="utf-8")
+        at = text.index("def load")
+        self.write("views.py", text[:at])
+        self.write("tools.py", "import json\n\n\n" + text[at:] + "\n\nvalue = 1\n")
+        self.assertEqual("", self.messages("web-security"))
+
+    def test_with_another_indent(self) -> None:
+        text = (self.root / "views.py").read_text(encoding="utf-8")
         self.write(
-            "src/server.ts",
-            "app.use(cors({ origin: sites }));\n"
-            "res.sendFile(path.join(dir, path.basename(req.params.name)));\n"
-            "const page = await fetch(`${API}/orders?q=${encodeURIComponent(req.query.q)}`);\n"
-            "const token = crypto.randomUUID();\nconst footprint = Math.random() * 360;\n"
-            "jwt.verify(token, key, { algorithms: ['HS256'] });\n"
-            "box.innerHTML = '';\n",
+            "views.py",
+            text.replace("    data = eval(text)", "    if text:\n        data = eval(text)"),
         )
         self.assertEqual("", self.messages("web-security"))
+
+    def test_one_line_alone_says_something_new_there(self) -> None:
+        text = (self.root / "views.py").read_text(encoding="utf-8").removeprefix("@csrf_exempt\n")
+        self.write("views.py", text.replace("def second", "@csrf_exempt\ndef second"))
+        self.assertIn("views.py:5 ", self.messages("web-security"))
 
 
 class PlainProjectTests(DetectorTestCase):
@@ -833,6 +932,20 @@ class PythonTests(DetectorTestCase):
         self.write("orders/models.py", MODELS + "\n    def tax(self):\n        return 1\n")
         self.assertEqual(self.messages("data-migration"), "")
 
+    def test_what_is_not_a_change_of_a_django_table(self) -> None:
+        field = next(line for line in MODELS.splitlines() if "Field(" in line)
+        same = MODELS.replace(field, field + "  # with tax")
+        settings = "\n\nclass MailSettings(BaseModel):\n    host: str\n"
+        for text in (same, MODELS + settings):
+            self.write("orders/models.py", text)
+            self.assertEqual(self.messages("data-migration"), "")
+        self.write(
+            "stock/models.py",
+            "from stock import models_base\n\nx = models_base.models.x\n\n\n"
+            "class Item(Base, TimeMixin):\n    id = Column(Integer)\n",
+        )
+        self.assertEqual(self.messages("data-migration"), "")
+
     def test_a_field_that_leaves_the_api(self) -> None:
         text = self.files["orders/serializers.py"].replace(
             "    note = serializers.CharField()\n", ""
@@ -845,20 +958,6 @@ class PythonTests(DetectorTestCase):
         text = self.messages()
         self.assertIn("New dependency: httpx", text)
         self.assertIn("Adds httpx for Python HTTP requests", text)
-
-    def test_security(self) -> None:
-        cases = {
-            'cursor.execute(f"select {x}")': "SQL is built",
-            'subprocess.run(cmd, shell=True)': "Input could run",
-            "requests.get(url, verify=False)": "TLS",
-            "@csrf_exempt": "CSRF",
-            "DEBUG = True": "debug setting",
-        }  # fmt: skip
-        for line, expected in cases.items():
-            self.write("orders/views.py", line + "\n")
-            self.assertIn(expected, self.messages("web-security"), line)
-        self.write("orders/views.py", 'cursor.execute("select %s", [x])\n')
-        self.assertEqual(self.messages("web-security"), "")
 
     def test_layers(self) -> None:
         self.write("orders/services.py", "from rest_framework.response import Response\n")

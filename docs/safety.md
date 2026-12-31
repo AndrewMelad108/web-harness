@@ -20,6 +20,8 @@ folder with `cd`.
 | Read `src/features/orders/OrderList.tsx` | allow |
 | Read `.env`, `.npmrc`, a private key, `~/.ssh/*`, your browser's own profile | deny |
 | Edit a generated file (`dist/`, `.next/`, `node_modules/`), the guard's own files | deny |
+| Delete what a build makes again and git does not keep (`rm -rf dist node_modules/.cache`) | allow |
+| `cp .env.example .env` when there is no `.env` yet, or `cp -n` | ask |
 | Search or pack a folder with a secret in it (`grep -r KEY .`, `tar czf a.tgz .`), `echo $API_KEY` | deny, and the answer says how to leave the file out |
 | Edit a protected file (`tsconfig.json`, `next.config.*`, `settings.py`, a Dockerfile, CI, git hooks) | ask |
 | `npm test`, `pytest`, `npx tsc --noEmit`, `git diff`, `ls` | allow |
@@ -54,6 +56,9 @@ the package.json scripts that a command starts, and the scripts that those start
 command in them by the same rules. It does the same with commands that Python, Node, Perl, Ruby
 or PHP code starts (`os.system`, `subprocess`, `execSync`), on the command line or in a file. What
 a code file does asks you at most, because a test may use git in a folder of its own.
+
+A program behind `yarn run`, `pnpm` or `bun run` is judged like the program itself, so
+`yarn run vercel deploy --prod` asks you, and so does `bun run prisma migrate deploy`.
 
 The files that a script touches are judged more loosely than an agent's own: a build script may
 write to `dist`, and a start script may load `.env`. Showing a secret asks you, and the guard's

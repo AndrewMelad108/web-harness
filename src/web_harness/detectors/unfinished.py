@@ -7,7 +7,9 @@ from __future__ import annotations
 import ast
 import re
 
+from ..generated import says_generated
 from .base import JS, MARKUP, DiffContext, FileChange, Finding, Severity
+from .source import python_tree
 from .tampering import is_test
 
 NAME = "unfinished-work"
@@ -46,8 +48,11 @@ PROMISED = re.compile(
     r"\bin\s+a\s+(?:real|production)(?:[- ]world)?\s+(?:app|application|implementation|project|"
     r"scenario|system|environment)\b|"
     r"\bin\s+production,?\s+(?:you|we|this)\s+(?:would|should|will\s+need)\b|"
-    r"\b(?:simulate|simulating|mock|fake)\s+(?:an?\s+|the\s+)?(?:api|network|server|backend|request|"
+    r"\b(?:simulate|simulating)\s+(?:an?\s+|the\s+)?(?:api|network|server|backend|request|"
     r"response|async)\b|"
+    # `Mock API response`, but not `the mock server` or `a fake request object`: they are things.
+    r"(?<!\ba )(?<!\bthe )(?<!\bnew )\b(?:mock|fake)\s+(?:an?\s+|the\s+)?(?:api(?!\s+keys?\b)|"
+    r"network|backend|request|response|async)\b|"
     r"\b(?:mock|fake|dummy|hard-?coded|placeholder)\s+(?:\w+\s+)?(?:for\s+now\b|until\s+(?:the\s+)?"
     r"(?:real|api|backend|server|endpoint|we)\b)|"
     r"\bplaceholder\s+(?:implementation|function|logic|data)\b",
@@ -70,6 +75,15 @@ FILLER = re.compile(
 )
 # A class that others fill in: its methods say "not implemented" on purpose.
 FOR_OTHERS = re.compile(r"Base|Abstract|Mixin|Interface|Protocol|\bABC\b")
+A_FILE_FOR_OTHERS = re.compile(
+    r"(?:^|[/_.-])(?:bases?|abstract|interfaces?|protocols?)[/_.-]", re.I
+)
+# `NotImplementedError("Unknown discount type")` is about what the function was given.
+STILL_TO_DO = re.compile(
+    r"\bnot\s+(?:yet\s+)?(?:been\s+)?implemented\b|\bunimplemented\b|^\W*implement\b|"
+    r"\b(?:todo|yet|later|soon|pending|for\s+now|stub|placeholder)\b",
+    re.I,
+)
 
 
 def _finding(
@@ -91,11 +105,27 @@ def _abstract(node: ast.AST) -> bool:
     return any(FOR_OTHERS.search(name) or "abstract" in name for name in names)
 
 
+def _is_stub(node: ast.Raise, alone: bool) -> bool:
+    """Whether `raise NotImplementedError` stands for code that is missing: it is all that the
+    function does, or its message says so."""
+    call = node.exc if isinstance(node.exc, ast.Call) else None
+    raised = call.func if call else node.exc
+    if not isinstance(raised, ast.Name) or raised.id != "NotImplementedError":
+        return False
+    if call is None or not call.args:
+        return alone
+    texts = [n.value for n in ast.walk(call.args[0]) if isinstance(n, ast.Constant)]
+    return bool(STILL_TO_DO.search(" ".join(str(text) for text in texts)))
+
+
 def _python_stubs(change: FileChange) -> list[int]:
     """Lines with `raise NotImplementedError`, outside the classes that others fill in."""
-    try:
-        tree = ast.parse(change.new_text or "")
-    except (SyntaxError, ValueError):
+    if not any("NotImplementedError" in text for _, text in change.added):
+        return []
+    if A_FILE_FOR_OTHERS.search(change.path) or says_generated(change.new_text or ""):
+        return []
+    tree = python_tree(change.new_text or "")
+    if tree is None:
         return []
     parents = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)} & {
         ast.unparse(base) for n in ast.walk(tree) if isinstance(n, ast.ClassDef) for base in n.bases
@@ -103,15 +133,16 @@ def _python_stubs(change: FileChange) -> list[int]:
     added = {number for number, _ in change.added}
     found: list[int] = []
 
-    def visit(node: ast.AST) -> None:
+    def visit(node: ast.AST, alone: bool = False) -> None:
         if _abstract(node) or isinstance(node, ast.ClassDef) and node.name in parents:
             return
-        if isinstance(node, ast.Raise) and node.exc is not None and node.lineno in added:
-            raised = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
-            if isinstance(raised, ast.Name) and raised.id == "NotImplementedError":
-                found.append(node.lineno)
+        if isinstance(node, ast.Raise) and node.lineno in added and _is_stub(node, alone):
+            found.append(node.lineno)
+        only = isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and (
+            len(node.body) == 1 + (ast.get_docstring(node, clean=False) is not None)
+        )
         for child in ast.iter_child_nodes(node):
-            visit(child)
+            visit(child, only)
 
     visit(tree)
     return found
@@ -129,7 +160,7 @@ def _comment(change: FileChange, text: str) -> tuple[str, bool]:
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         if change.status == "D" or change.binary or change.suffix not in CODE:
             continue
         stops = STOPS.get(change.suffix)

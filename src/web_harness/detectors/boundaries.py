@@ -25,6 +25,10 @@ SERVER_MODULE = re.compile(
     r"@prisma/client|pg|mysql2?|mongodb|mongoose|ioredis|redis|better-sqlite3|bcrypt|argon2|"
     r"nodemailer|stripe|drizzle-orm/(?!.*(?:zod|core)).+)(?:/|$)"
 )
+# In a browser this package only has the enums, and its types are gone when the code is built.
+PRISMA, PRISMA_CLIENT = "@prisma/client", re.compile(r"\bPrismaClient\b|\*")
+# `export const POST = handle(app)`: the routes, and their checks, are in the app.
+GIVEN_ON = re.compile(r"=\s*[\w.]+\(\s*[\w.]+\s*\)\s*;?\s*$")
 SERVER_FOLDER = re.compile(
     r"(?:^|/)(?:server|dal|data-access)(?:/|$)|/server\.(?:[jt]s)$|\.server$"
 )
@@ -34,7 +38,7 @@ ASYNC_COMPONENT = re.compile(r"^export default async function\s+[A-Z]")
 ACTION = re.compile(r"^\s*export\s+(?:async\s+function\s+(\w+)|const\s+(\w+)\s*=\s*async\b)")
 ACCESS = re.compile(
     r"\b(?:auth|session|getUser|currentUser|requireUser|verify\w*|assert\w*|can[A-Z]\w*|"
-    r"protected\w*|authorize\w*|authenticated\w*|permission\w*|actionClient|withAuth)\b"
+    r"signature|protected\w*|authorize\w*|authenticated\w*|permission\w*|actionClient|withAuth)\b"
 )
 ROUTE_HANDLER = re.compile(r"(?:^|/)app/(?:.+/)?route\.[jt]s$")
 HANDLER = re.compile(r"^\s*export\s+(?:async\s+)?(?:function|const)\s+(POST|PUT|PATCH|DELETE)\b")
@@ -67,7 +71,9 @@ def _imports(change: FileChange) -> list[tuple[int, str]]:
     found = []
     for number, text in change.added:
         if match := IMPORT.search(text):
-            found.append((number, match.group(1) or match.group(2)))
+            spec = match.group(1) or match.group(2)
+            if spec != PRISMA or PRISMA_CLIENT.search(text):
+                found.append((number, spec))
     return found
 
 
@@ -115,7 +121,7 @@ def _endpoints(change: FileChange, pattern: re.Pattern[str], what: str) -> list[
         return []
     findings = []
     for number, text in change.added:
-        if match := pattern.search(text):
+        if (match := pattern.search(text)) and not GIVEN_ON.search(text):
             name = next(g for g in match.groups() if g)
             findings.append(
                 _finding(
@@ -150,7 +156,7 @@ def _server_first(ctx: DiffContext, path: str) -> bool:
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         if change.status == "D" or change.binary or is_test(change.path):
             continue
         text = change.new_text or ""

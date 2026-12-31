@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
+
+from web_harness.detectors.follow import Project
 
 
 class TempHomeTestCase(unittest.TestCase):
@@ -60,3 +64,29 @@ def make_repo(root: Path) -> Path:
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "core.autocrlf", "false")
     return root
+
+
+_MARKED = re.compile(r"(?://|#|\{/\*) ! ([a-z, ]+?)(?: \*/\})?$")
+
+
+class FollowTestCase(unittest.TestCase):
+    """Follows small programs. A line that does harm says so at its end: `eval(code)  // ! code`."""
+
+    follow: ModuleType
+
+    def follows(self, text: str, path: str = "", files: dict[str, str] | None = None) -> None:
+        """Checks that exactly the marked lines are told."""
+        project = Project({path, *(files or {})}, {path: text, **(files or {})}.get)
+        told = {(h.line, h.harm) for h in self.follow.holes(text, path, project)}
+        lines = text.split("\n")
+        wanted = {
+            (number, harm.strip())
+            for number, line in enumerate(lines, 1)
+            if (found := _MARKED.search(line))
+            for harm in found[1].split(",")
+        }
+        shown = [
+            sorted(f"{number}: {harm} | {lines[number - 1].strip()}" for number, harm in holes)
+            for holes in (wanted, told)
+        ]
+        self.assertEqual(*shown)

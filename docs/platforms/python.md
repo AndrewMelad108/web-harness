@@ -45,10 +45,21 @@ change.
 
 ## The detectors that matter here
 
-- **Web security**: SQL built from text, `|safe` and `mark_safe`, `csrf_exempt`, `AllowAny`,
-  `fields = "__all__"`, `shell=True`, `pickle` and `yaml.load`, `verify=False`,
-  `DEBUG = True`, a file path or an address taken from the request, tokens made with `random`,
-  a login token whose signature is not checked.
+- **From the visitor to the harm**: a value from the request, followed through variables,
+  functions and the project's own files to the place where it does harm: a query, a shell,
+  `eval`, `pickle` or `yaml.load`, a template, a file, an address that the server opens, a
+  redirect or the page's HTML. It knows Django, Django REST framework, FastAPI, Flask, aiohttp
+  and Tornado. A value that the code checks against a list, cleans or turns into a number on its
+  way is fine. A value written into the text of an SQL query, and `mark_safe` on something that
+  nobody cleaned, are told wherever they come from.
+- **Web security**: what one line can show: `|safe`, `csrf_exempt`, `AllowAny`,
+  `fields = "__all__"`, `shell=True`, `pickle` and `yaml.load`, `verify=False`, `CERT_NONE`,
+  `DEBUG = True`, a signing secret in the code, passwords hashed with a fast function or
+  compared as text, an archive unpacked without a filter, XML that can read files, tokens made
+  with `random`, a login token whose signature is not checked, `assert user.is_staff`, and
+  `@login_required` above `@app.route`, where it protects nothing.
+- **Async**: a coroutine that nobody waits for, such as `if is_admin(user):` when `is_admin` is
+  async.
 - **Endpoints**: `request.data["user_id"]` compared with nothing, `create(**request.data)`, a
   webhook without a signature check, a traceback in the answer.
 - **Removed protection**: `@login_required`, `permission_classes`, `is_valid()`, a throttle, a

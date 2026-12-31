@@ -417,6 +417,102 @@ class PolicyTests(TempHomeTestCase):
         allow = ("sed -i /old/d src/a.ts", "sed -n /a/p src/a.ts", f"echo x > {temp}/run-$$.log")
         self.check({Verdict.DENY: deny, Verdict.ASK: ask, Verdict.ALLOW: allow})
 
+    def test_what_a_build_left_behind_can_be_deleted(self) -> None:
+        for name in ("src/generated/api.ts", "src/generated/new.ts", "dist/a.js"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("a", encoding="utf-8")
+        git(self.root, "add", "-f", "src/generated/api.ts")
+        allow = (
+            "rm -rf .next node_modules/.cache dist",
+            "rm dist/*.js",
+            "rm src/generated/new.ts",
+            "cd src && rm generated/new.ts",
+        )
+        deny = (
+            "rm src/generated/api.ts",  # git keeps it, so somebody needs it
+            "rm SRC/Generated/api.ts",
+            "cd src && rm -f generated/api.ts",
+            "echo x > node_modules/.cache/a",
+            "rm dist/a.js; echo x > dist/a.js",
+            "mv src/a.ts dist/a.js",
+        )
+        self.check({Verdict.ALLOW: allow, Verdict.DENY: deny})
+        self.assertEqual(self.verdict("rm -rf node_modules/.cache", role="qa"), Verdict.DENY)
+        with mock.patch("web_harness.core.snapshot.git", return_value=mock.Mock(ok=False)):
+            self.assertEqual(self.verdict("rm -rf node_modules/.cache"), Verdict.DENY)
+
+    def test_an_env_file_made_from_its_example(self) -> None:
+        for name in (".env.example", "web/.env.sample", ".env-dist", ".env.staging"):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_text("KEY=", encoding="utf-8")
+        ask = (
+            "cp .env.example .env",
+            "cp -n .env-dist .env",
+            "cp .env.example .env.local && ls",
+            "cd web && cp .env.sample .env",
+        )
+        deny = (
+            "cp .env.staging .env",
+            "cp src/a.ts .env",
+            "cp .env.example .env.staging",  # there is one
+            "cp .env.example .env && cat .env",
+            "cp .env.example .env; echo KEY=1 >> .env",
+            "cp .env .env.example",
+            "mv .env.example .env",
+            "cp -t . .env.example .env",
+            "cp .env.example /srv/app/.env",
+            "cp .env.example .npmrc",
+        )
+        self.check({Verdict.ASK: ask, Verdict.DENY: deny})
+        self.assertEqual(self.verdict("cp .env.example .env", role="qa"), Verdict.DENY)
+        (self.root / ".env").write_text("KEY=1", encoding="utf-8")
+        self.check(
+            {
+                Verdict.DENY: ("cp .env.example .env",),
+                Verdict.ASK: ("cp -n .env.example .env", "cp --no-clobber .env.example .env"),
+            }
+        )
+
+    def test_the_options_of_a_script_are_its_own(self) -> None:
+        self.check(
+            {
+                Verdict.ALLOW: ("bun --bun run cypress run --config-file cypress.ci.ts",),
+                Verdict.ASK: (
+                    "uvx --config-file x.toml ruff check",
+                    "bun install --registry https://x.test",
+                ),
+            }
+        )
+
+    def test_a_program_behind_run_is_judged_like_the_program(self) -> None:
+        """`yarn run vercel` starts vercel when package.json has no such script."""
+        scripts = {"build": "tsc", "ship": "yarn run vercel --prod", "wrangler": "echo a"}
+        (self.root / "package.json").write_text(json.dumps({"scripts": scripts}), encoding="utf-8")
+        ask = (
+            "yarn vercel --prod",
+            "yarn run vercel --prod",
+            "bun run vercel --prod",
+            "bun --bun run vercel --prod",
+            "pnpm run vercel --prod",
+            "bun run --cwd web vercel --prod",
+            "bun run --silent prisma migrate deploy",
+            "yarn run prisma migrate reset",
+            "yarn run playwright test --headed",
+            "npm run ship",
+        )
+        allow = (
+            "yarn run build vercel",
+            "bun run --silent build",
+            "bun run wrangler deploy",  # a script of that name
+            "yarn run tsc --noEmit",
+            "bun run vitest run",
+            "yarn run playwright test",
+            "yarn run",
+        )
+        self.check({Verdict.ASK: ask, Verdict.ALLOW: allow})
+        self.assertEqual(self.verdict("yarn run rm -rf .git", role="lead"), Verdict.DENY)
+        self.assertEqual(self.verdict("bun run next dev"), Verdict.DENY)
+
     def test_a_variable_has_every_value_it_was_given(self) -> None:
         (self.root / ".web-harness").mkdir()
         deny = (

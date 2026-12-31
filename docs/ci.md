@@ -40,6 +40,9 @@ tests and build run too, so install the project's packages first (`npm ci`).
 
 `.web-harness/` stays on your computer, so in CI the checks use the default settings.
 
+To see first how loud the checks would be on your project, run
+[`web-harness eval history`](evals.md#your-own-project-web-harness-eval-history).
+
 ## When Claude Code says it is done
 
 Small work that is no task gets no check by itself. Turn this on and it does:

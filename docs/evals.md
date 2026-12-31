@@ -13,7 +13,9 @@ There are two kinds:
 | Question | do the checks catch known bad changes, and pass good ones? | does the team finish the task, at what cost? |
 | Needs | Node.js 22, Python 3.11+, network for the first install, and Chrome for the smoke check | the tools, plus the agent CLIs set up with `web-harness setup global` |
 
-And for your own project, `web-harness metrics` shows what each finished task cost.
+For your own project there are two more, and both cost nothing:
+[`web-harness eval history`](#your-own-project-web-harness-eval-history) says how loud the checks
+are on your last commits, and `web-harness metrics` shows what each finished task cost.
 
 ## The golden tasks
 
@@ -114,6 +116,38 @@ web-harness eval gates --task react-notes-search --json
 A case is skipped, not failed, when its checks cannot run on that computer (no
 Node.js, no browser, or no network to install the packages).
 
+## Your own project: `web-harness eval history`
+
+Run it in any git project, set up or not. It takes the last commits of the branch you are on and
+runs the checks on each of them, as a change of its own. A merge counts as one change. Nothing in
+the project is touched, and no model is called.
+
+```bash
+web-harness eval history                    # the last 50 commits
+web-harness eval history --commits 200 --json
+```
+
+```
+50 commits checked. A critical finding stops 2 of them (4%), and one has 0.2 warnings on average.
+Half of them take 0.1s or less, and 4257b2ec95 takes the longest: 0.9s.
+
+| Check | Critical | Warnings | Commits |
+|---|---|---|---|
+| test-tampering | 2 | 9 | 9 |
+| release-impact | 0 | 1 | 1 |
+
+Critical:
+- 7b6f2c5a1b hc/integrations/telegram/tests/test_add.py: An existing test lost assertions (34 -> 19).
+- 6c05a7adf2 hc/integrations/email/tests/test_notify.py: An existing test lost assertions (92 -> 87).
+```
+
+This is what it says about [Healthchecks](https://github.com/healthchecks/healthchecks).
+
+Somebody accepted these commits. So a check that stops many of them is too strict for your project,
+or found something that nobody saw: read its findings, which are listed below the table. It runs
+only the detectors, not the types, the lint or the tests, because old commits need their old
+packages for that.
+
 ## Agent evals: `web-harness eval run`
 
 Each run copies a fixture, sets it up as a person pressing Enter through
@@ -188,6 +222,42 @@ of the waiting list, or a refund is given twice, only the hidden tests of `eval 
 
 These are small apps and bad changes written for them, so they show that the checks work,
 not how they do on your project.
+
+### The checks on real projects
+
+Run on 2026-12-31 with the zero-token detectors only: no types, lint or tests of the projects, and
+no model. "Before" is the commit before this work, on the same commits and the same fixes.
+
+| | Before | Now |
+|---|---|---|
+| Real commits that a critical finding stops (1,787 commits, 45 projects) | 9.8% | 5.1% |
+| Warnings for each commit, on average | 3.1 | 1.9 |
+| Published security fixes that are noticed when they are taken away again (1,073 fixes, 131 projects) | 14% | 42% |
+| The same, only in the 50 projects that nobody read while the rules were written (475 fixes) | 11% | 39% |
+| The hole noticed when its code is written as new | 3.4% | 4.5% |
+| The same, only in those 50 projects | 2.5% | 2.7% |
+
+The commits are the last ones of large projects such as Sentry, Zulip, Saleor, n8n, Cal.com and
+Superset. Somebody accepted them, so most of what stops them is a false alarm or a choice that the
+project made on purpose, such as a test that lost assertions.
+
+**How often a finding is right.** The rules were then frozen and run on 14 other projects that they
+had never seen (11,939 files, 1.68 million lines), with every file read as new code. They gave 148
+findings. Of 50 picked at random and read by hand, 36 (72%) said something true about the code. True
+does not mean that it must change: many are deliberate there. The clear causes among the 14 wrong
+ones were corrected afterwards, and that was not measured again on new projects.
+
+What this does not show:
+
+- **A new hole is mostly not found.** The checks are good at seeing that a protection goes away, and
+  weak at seeing that one was never there. Most published holes are in the project's own rules,
+  such as who may see what, and no general check knows those. The [access check](access-check.md)
+  tries some of them on your running code. Keep reviewing.
+- Every fix here was taken back exactly. A real change that loses a protection may look different.
+- The 50 findings were read by the AI agent that also wrote the rules, not by the people of those
+  projects.
+- These are well-known projects, with careful reviews. Try your own with
+  [`web-harness eval history`](#your-own-project-web-harness-eval-history).
 
 ### Agent evals
 

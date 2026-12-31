@@ -126,7 +126,8 @@ An agent saying "all tests pass" counts for nothing; only receipts do.
   production build when the change can break it),
 - the **detectors**, which read the diff: test tampering, unfinished work, packages the
   project does not know, hidden text, wider permissions for agents, unsafe CI workflows,
-  code that is already in the project, web security, what endpoints believe and answer,
+  code that is already in the project, web security, what a visitor sends and where it does
+  harm, what endpoints believe and answer,
   protection that a change takes away, deleted things that are still used, failures that look
   like an empty answer, async mistakes, edits in generated files, the line between server and
   browser, data migrations, release impact, accessibility, the stack

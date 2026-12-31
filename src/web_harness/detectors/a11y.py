@@ -80,7 +80,7 @@ def _tags(change: FileChange) -> list[Finding]:
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         if change.status == "D" or change.binary or is_test(change.path):
             continue
         if change.suffix in MARKUP:

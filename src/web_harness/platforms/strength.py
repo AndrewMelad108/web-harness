@@ -9,7 +9,6 @@ into the copy, so nothing is installed again.
 
 from __future__ import annotations
 
-import ast
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,6 +19,7 @@ from ..config.schema import DEFAULT_GENERATED
 from ..core import snapshot
 from ..core.locks import LockBusy
 from ..detectors.base import DiffContext
+from ..detectors.source import python_tree
 from ..guard.globs import matches
 from ..sources import SourceFile
 from .common import TESTABLE, Paths, added_lines, build_lock, copy_of
@@ -118,11 +118,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _parses(text: str) -> bool:
-    try:
-        ast.parse(text)
-    except (SyntaxError, ValueError):
-        return False
-    return True
+    return python_tree(text) is not None
 
 
 def _js_groups(copy: Path, files: list[str]) -> list[Group]:

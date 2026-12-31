@@ -256,16 +256,16 @@ def _env(first: dict[str, FileChange], known: Facts, texts: list[tuple[str, str]
 
 
 def detect(ctx: DiffContext) -> list[Finding]:
-    code = [c for c in ctx.changes if c.path.endswith((*JS, ".py")) and not is_test(c.path)]
+    code = [c for c in ctx.written if c.path.endswith((*JS, ".py")) and not is_test(c.path)]
     deleted = [
         c
-        for c in ctx.changes
+        for c in ctx.written
         if c.status == "D" and (c.path.endswith((*JS, ".py")) or ASSET.search(c.path))
     ]
     names = [(c, gone) for c in code if c.status == "M" and (gone := _gone_names(c))]
     manifests = [
         c
-        for c in ctx.changes
+        for c in ctx.written
         if c.name == "package.json" and c.status == "M" and '"scripts"' in (c.old_text or "")
     ]
     env = _gone_variables(code)

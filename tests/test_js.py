@@ -820,6 +820,25 @@ class TranslationTests(ShopCase):
         self.assertEqual((finding.detector, finding.file), ("i18n", "src/locales/ar.json"))
         self.assertEqual(finding.message, "Missing translations: home.subtitle.")
 
+    def test_many_languages_that_miss_the_same_are_one_finding(self) -> None:
+        english = {f"text{number}": "Hi" for number in range(12)}
+        languages = {name: {} for name in ("ar", "de", "fr")} | {"es": {"text0": "Hola"}}
+        write(
+            self.root,
+            {
+                f"src/locales/{name}.json": json.dumps(texts)
+                for name, texts in {"en": english, **languages}.items()
+            },
+        )
+        found = [f.message for f in checks.translations_parity(self.context())]
+        self.assertEqual(2, len(found), found)
+        self.assertIn("Missing translations in 3 languages (ar, de, fr): text0, text1,", found[0])
+        self.assertTrue(found[0].endswith("text7 and 2 more."), found[0])
+        self.assertTrue(found[1].startswith("Missing translations: text1, "), found[1])
+
+        write(self.root, {"crowdin.yml": "files: []\n"})  # a service fills them in later
+        self.assertEqual([], checks.translations_parity(self.context()))
+
 
 class ParserTests(TempHomeTestCase):
     """The output of the tools that the runs above do not fake."""

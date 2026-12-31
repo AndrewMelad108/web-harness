@@ -1333,13 +1333,27 @@ def cmd_lessons(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
-    """Golden tasks on small fixture apps: the checks' catch rate, and the team's numbers."""
+    """Golden tasks on small fixture apps: the checks' catch rate, and the team's numbers. And
+    the checks on the last commits of this project."""
     from datetime import datetime
 
-    from .evals import gates, runner, spec
+    from .core import snapshot
+    from .evals import gates, history, runner, spec
     from .evals import report as eval_report
     from .setup.prompts import Prompter
 
+    if args.eval_action == "history":
+        h = flow.Harness.open(require_setup=False)
+        try:
+            checked = history.run(h.root, h.cfg, max(1, args.commits))
+        except snapshot.GitError as exc:
+            print(exc)
+            return EXIT_FAIL
+        print()
+        print(history.summary(checked))
+        if args.json:
+            print(json.dumps([result.to_dict() for result in checked], indent=2))
+        return EXIT_OK
     try:
         root = spec.find_root(Path.cwd(), args.dir)
         if args.eval_action == "report":
@@ -2377,15 +2391,20 @@ def build_parser() -> argparse.ArgumentParser:
     lessons_cmd.add_argument("key", nargs="?", default="", help="the lesson, as listed")
     lessons_cmd.set_defaults(func=cmd_lessons)
     eval_cmd = sub.add_parser(
-        "eval", help="golden tasks on fixture apps (from a clone of the web-harness repo)"
+        "eval",
+        help="measure the checks on this project's last commits (history), or the checks and the "
+        "team on golden tasks (from a clone of the web-harness repo)",
     )
     eval_cmd.add_argument(
         "eval_action",
-        choices=["list", "gates", "run", "report"],
+        choices=["history", "list", "gates", "run", "report"],
         metavar="action",
-        help="list | gates (no tokens) | run (spends tokens) | report",
+        help="history (no tokens) | list | gates (no tokens) | run (spends tokens) | report",
     )
     eval_cmd.add_argument("files", nargs="*", help="report: result files or folders")
+    eval_cmd.add_argument(
+        "--commits", type=int, default=50, help="history: how many commits (default: 50)"
+    )
     eval_cmd.add_argument("--dir", help="the evals folder (default: ./evals)")
     eval_cmd.add_argument("--task", action="append", help="only this golden task (repeatable)")
     eval_cmd.add_argument("--variant", default="team,solo", help="run: comma-separated variants")
@@ -2400,7 +2419,7 @@ def build_parser() -> argparse.ArgumentParser:
     eval_cmd.add_argument("--out", help="run: the results folder (default: <evals>/results)")
     eval_cmd.add_argument("--keep", action="store_true", help="keep the app copies and logs")
     eval_cmd.add_argument("--yes", action="store_true", help="run: do not ask before starting")
-    eval_cmd.add_argument("--json", action="store_true", help="gates: also print JSON")
+    eval_cmd.add_argument("--json", action="store_true", help="history, gates: also print JSON")
     eval_cmd.set_defaults(func=cmd_eval)
     map_cmd = sub.add_parser(
         "map", help="the code map: where code is, built on this computer with no AI (Graphify)"

@@ -48,7 +48,7 @@ def detect(ctx: DiffContext) -> list[Finding]:
     def add(path: str, line: int, severity: Severity, message: str, hint: str) -> None:
         findings.append(Finding(NAME, severity, path, message, line, hint, escalate=True))
 
-    for change in ctx.changes:
+    for change in ctx.written:
         if change.status == "D" or change.binary:
             continue
         agents = for_agents(change.path)

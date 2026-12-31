@@ -149,7 +149,7 @@ def _other_features(change: FileChange, strict: set[str]) -> list[Finding]:
 def detect(ctx: DiffContext, picks: dict[str, str] | None = None) -> list[Finding]:
     strict = strict_platforms(picks or {})
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         if change.status == "D" or change.binary or is_test(change.path):
             continue
         findings += _other_features(change, strict)

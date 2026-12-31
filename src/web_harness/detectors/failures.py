@@ -154,7 +154,7 @@ def _in_change(change: FileChange, text: str, found: list[tuple[int, int, str]])
 
 def detect(ctx: DiffContext) -> list[Finding]:
     findings: list[Finding] = []
-    for change in ctx.changes:
+    for change in ctx.written:
         text = change.new_text
         if not text or not change.added or is_test(change.path):
             continue

@@ -103,6 +103,8 @@ class WaitingTests(ChangeTestCase):
                 "list.forEach((x) => save(x));",
                 "for (const x of list) await save(x);",
                 "// list.forEach(async (x) => {})",
+                "return new Promise(async (done, fail) => {\n  try {\n    done(await a());\n  } "
+                "catch (e) {\n    fail(e);\n  }\n});",
             ),
         )
 
@@ -118,6 +120,8 @@ class WaitingTests(ChangeTestCase):
                 "useEffect(() => {\n  window.addEventListener('resize', update);\n"
                 "  return () => window.removeEventListener('resize', update);\n}, []);",
                 "useEffect(() => {\n  addEventListener('load', f, { once: true });\n}, []);",
+                "const [interval, setInterval] = useState('day');\n"
+                "useEffect(() => {\n  setInterval('week');\n}, []);",
                 "useEffect(() => {\n  addEventListener('x', f, { signal });\n}, []);",
                 "useEffect(() => {\n  image.addEventListener('load', f);\n}, []);",
                 "window.addEventListener('resize', update);",
@@ -144,6 +148,11 @@ class EndpointTests(ChangeTestCase):
                 "return res.status(500).json({ error: err.stack });",
                 "return NextResponse.json({ error }, { status: 500 });",
                 "res.status(500).send(err);",
+                "try { a(); } catch (error) {\n  res.status(code).json({ error });\n}",
+                "app.setErrorHandler((error, req, reply) => {\n  reply.send(error);\n});",
+                "await User.create(req.body);",
+                "Object.assign(user, req.body);",
+                "await Order.update(id, req.body);",
             ),
             (
                 "const { userId } = await req.json();\nif (userId !== session.user.id) stop();",
@@ -153,6 +162,11 @@ class EndpointTests(ChangeTestCase):
                 "await prisma.user.update({ where: { id }, data: { name: req.body.name } });",
                 "return NextResponse.json({ error: 'Not found' }, { status: 404 });",
                 "return NextResponse.json({ error: error.message }, { status: 400 });",
+                "const { error } = limit(req);\nreturn res.status(400).json({ error });",
+                "data.pagination = pagination.create(page, count, req.query);",
+                "await User.create(Schema.parse(req.body));",
+                "const user = await api.users.create(req, req.body);",
+                "const own = createHmac('sha256', key)\n  .update(req.body)\n  .digest('hex');",
             ),
         )
         self.assertEqual(self.found("src/Form.tsx", "const { userId } = req.body;"), [])
@@ -184,6 +198,15 @@ class EndpointTests(ChangeTestCase):
         )
         self.assertEqual(self.found("src/app/api/webhooks/stripe/route.ts", checked), [])
         self.assertEqual(self.found("src/app/api/orders/route.ts", handler), [])
+        page = "export default async function handler(req, res) {\n  emit(req.body);\n}"
+        self.assertEqual(len(self.found("src/pages/api/webhook.ts", page)), 1)
+        # Where a user keeps the own webhooks, where they are sent, and their texts.
+        own = page.replace("emit(", "const session = await getSession(req);\n  emit(")
+        self.assertEqual(self.found("src/pages/api/webhook.ts", own), [])
+        self.assertEqual(self.found("src/pages/settings/webhooks.tsx", page), [])
+        self.assertEqual(self.found("server/webhook.js", "got.post(url, { json: body });"), [])
+        texts = "const webhooks = { payload: 'Payload' };\nexport default webhooks;"
+        self.assertEqual(self.found("src/locales/en/webhooks.ts", texts), [])
         self.assertEqual(
             len(self.found("pay/views.py", "def stripe_webhook(request):\n    save(request.body)")),
             1,

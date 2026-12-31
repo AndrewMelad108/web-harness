@@ -26,6 +26,7 @@ from . import (
     still_used,
     tampering,
     unfinished,
+    untrusted,
     waiting,
     websec,
 )
@@ -39,6 +40,7 @@ DETECTORS: dict[str, Callable[[DiffContext], list[Finding]]] = {
     permissions.NAME: permissions.detect,
     ci.NAME: ci.detect,
     "web-security": websec.detect,
+    untrusted.NAME: untrusted.detect,
     endpoints.NAME: endpoints.detect,
     "server-client": boundaries.detect,
     protection.NAME: protection.detect,
@@ -73,4 +75,18 @@ def run_all(
             findings.extend(detector(ctx))
     if layers.NAME not in disabled:
         findings.extend(layers.detect(ctx, chosen(cfg or {})))
+    followed = {(f.file, f.line) for f in findings if f.detector == untrusted.NAME}
+    findings = [
+        f
+        for f in findings
+        if f.detector == untrusted.NAME
+        or not _only_moved(ctx, f)
+        and not (f.detector == websec.NAME and (f.file, f.line) in followed)
+    ]
     return sorted(findings, key=lambda f: (_ORDER[f.severity], f.file, f.line or 0))
+
+
+def _only_moved(ctx: DiffContext, finding: Finding) -> bool:
+    """Whether the line of a finding was in the project before, in another place. The detector
+    `untrusted-input` looks at more than the line, and compares by itself."""
+    return finding.line is not None and (finding.file, finding.line) in ctx.moved
